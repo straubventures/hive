@@ -194,3 +194,11 @@
     });
   });
 })();
+
+// Tooltips: tap to open/close (phones), Escape or tapping elsewhere closes.
+document.addEventListener("click", (e) => {
+  const t = e.target.closest(".tip");
+  document.querySelectorAll(".tip.open").forEach((x) => { if (x !== t) { x.classList.remove("open"); x.setAttribute("aria-expanded", "false"); } });
+  if (t) { const on = t.classList.toggle("open"); t.setAttribute("aria-expanded", String(on)); }
+});
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") document.querySelectorAll(".tip.open").forEach((x) => { x.classList.remove("open"); x.setAttribute("aria-expanded", "false"); }); });

@@ -258,3 +258,12 @@ textarea { min-height: 96px; resize: vertical; }
 }
 [hidden] { display: none !important; }
 p.empty, p.note, p.alert, p.ok-msg { max-width: none; }
+
+/* Tooltip: hover or keyboard focus on desktop, tap on phones (site.js toggles .open) */
+.stat { position: relative; }
+.tip { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; margin-left: 6px; padding: 0; vertical-align: middle;
+  border: 1.5px solid currentColor; border-radius: 50%; background: transparent; color: inherit; font: 700 13px/1 "Inter", sans-serif; cursor: help; position: relative; }
+.tip::before { content: ""; position: absolute; inset: -11px; } /* 44px touch target */
+.tip-text { position: absolute; left: 12px; right: 12px; bottom: calc(100% - 4px); z-index: 20; display: none; font-style: normal; font-size: 14px; line-height: 1.45;
+  background: var(--ink); color: var(--bg); padding: 10px 12px; border-radius: 6px; box-shadow: 0 6px 20px rgba(0, 0, 0, .25); min-width: 220px; }
+.tip:hover + .tip-text, .tip:focus-visible + .tip-text, .tip.open + .tip-text { display: block; }
