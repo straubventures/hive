@@ -31,6 +31,7 @@ say "Installing (PyTorch is large; the first install can take a few minutes)"
 "$HOME_DIR/venv/bin/python" -m pip install --quiet --upgrade pip >/dev/null 2>&1 || true
 "$HOME_DIR/venv/bin/python" -m pip install --quiet "$TMP/src/core" "$TMP/src/worker" || fail "pip install failed (see above)"
 
+echo "$SRC_SHA" > "$HOME_DIR/installed_sha"
 mkdir -p "$BIN_DIR"
 ln -sf "$HOME_DIR/venv/bin/hive" "$BIN_DIR/hive"
 if [ -n "${HIVE_REF:-}" ]; then "$HOME_DIR/venv/bin/hive" --ref "$HIVE_REF" --setup-only >/dev/null 2>&1 || true; fi

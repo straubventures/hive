@@ -47,9 +47,18 @@ code{overflow-wrap:anywhere;font-size:13px}
 .msg{min-height:1.2em;font-size:14px;margin-top:8px}.ok{color:var(--ok)}.bad{color:var(--acc)}
 .keybox{background:#100d08;border:1px dashed var(--soft);padding:10px;border-radius:8px;margin-top:8px}
 a{color:var(--honey)}
+/* keep the status card still: every line has a reserved height and numbers keep their width */
+#st-detail{min-height:3em;margin:4px 0}#st-task{min-height:1.5em;margin:4px 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#st-prog{min-height:1.5em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#st-prog,#st-pending,#use-text,.nums b{font-variant-numeric:tabular-nums}
+#st-earn{min-height:64px}#st-earn figure{width:170px}#st-err{display:inline-block;min-width:150px}
+#use{min-height:3.2em}#use-text{min-height:2.6em;margin:0}
+.idle{visibility:hidden}
+.upd{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:center;padding:10px 16px;background:#2a2312;border-bottom:1px solid var(--honey)}
 </style>
 </head>
 <body data-state="starting">
+<div id="upd" class="upd" hidden><span>A new version of Hive is ready.</span><button id="upd-go" class="primary" type="button">Update now</button><span id="upd-msg" class="small"></span></div>
 <header><b>Hive</b><span id="h-fp">…</span><span><span id="h-bal">…</span> credits</span></header>
 <main>
   <section>
@@ -58,11 +67,11 @@ a{color:var(--honey)}
     <p id="st-task" class="small"></p>
     <div class="bar"><i id="st-bar"></i></div>
     <p id="st-prog" class="small mute"></p>
-    <div class="earn" id="st-earn" hidden>
+    <div class="earn idle" id="st-earn">
       <div><b id="st-pending">+0.000</b> <span class="small">credits earned so far on this piece</span><br><span class="small mute">paid as soon as the server checks it</span></div>
       <figure style="margin:0;text-align:right"><canvas id="spark" width="160" height="40" aria-label="How wrong the model is; going down means it is learning"></canvas><figcaption class="small mute"><span id="st-err">How wrong the model's guesses are</span><br>going down = it's learning from the training</figcaption></figure>
     </div>
-    <div id="use" hidden>
+    <div id="use" class="idle">
       <div class="bar thin"><i id="use-bar"></i></div>
       <p class="small mute" id="use-text"></p>
     </div>
@@ -108,7 +117,7 @@ a{color:var(--honey)}
       <div class="opt" id="money"><b>Money</b><div class="small mute" id="money-text">Coming soon. Helps pay for the server; Hive never sees your payment details.</div></div>
     </div>
     <label for="don-target">To</label><select id="don-target"></select>
-    <label for="don-amount">Credits</label><input id="don-amount" type="number" min="0.1" step="0.1" value="5">
+    <label for="don-amount">Credits</label><div class="row"><input id="don-amount" type="number" min="0.1" step="0.1" value="5" style="flex:1"><button id="don-max" type="button">Max</button></div>
     <div class="row" style="margin-top:10px"><button id="donate" type="button">Donate credits</button></div>
     <p class="small mute">Your 50-credit starting bonus can only fund your own model.</p>
     <p class="msg" id="don-msg" aria-live="polite"></p>
@@ -219,17 +228,17 @@ function render(st) {
     const f = p.step / p.of;
     $("#st-bar").style.width = 100 * f + "%";
     $("#st-prog").textContent = `step ${p.step} of ${p.of} · ${Math.round(p.elapsed)}s` + (f < 1 && f > 0 ? ` · about ${Math.max(1, Math.round(p.elapsed / f - p.elapsed))}s to go` : "") + (p.device ? ` · on ${p.device === "mps" ? "graphics chip" : p.device}` : "");
-    $("#st-earn").hidden = false;
+    $("#st-earn").classList.remove("idle");
     $("#st-pending").textContent = "+" + (t.credits * f).toFixed(3);
     if (loss[loss.length - 1] !== p.loss) loss.push(p.loss);
     spark();
     document.title = `${Math.round(f * 100)}% · earning · Hive`;
   } else {
     $("#st-bar").style.width = "0"; $("#st-prog").textContent = ""; document.title = "Hive · control panel";
-    if (!t) $("#st-earn").hidden = true;
+    if (!t) $("#st-earn").classList.add("idle");
   }
   const u = st.usage || {};
-  $("#use").hidden = !u.active;
+  $("#use").classList.toggle("idle", !u.active);
   if (u.active) {
     $("#use-bar").style.width = Math.min(100, u.cpu_pct) + "%";
     $("#use-text").textContent = u.paused ? "Paused · using no processor time" : `Training is using ${fmt(u.cpu_pct, 0)}% of your computer's processor and ${fmt(u.ram_gb, 1)} GB of memory${st.settings.gpu && det && det.found.gpu.kind ? ", plus the graphics chip" : ""}.`;
@@ -243,7 +252,7 @@ function render(st) {
   $("#log").innerHTML = (s.log || []).map((l) => `<li>${esc(l.t)} ${esc(l.m)}</li>`).join("");
   const inv = s.invites;
   if (inv && inv.ref_code) {
-    $("#inv-link").value = SERVER + "/?ref=" + inv.ref_code;
+    $("#inv-link").value = (window.PUBLIC_URL || "https://thehivenet.web.app") + "/?ref=" + inv.ref_code;
     $("#inv-count").textContent = inv.referrals ? `${inv.referrals} friend${inv.referrals === 1 ? "" : "s"} joined through you so far.` : "";
   }
   if (!loaded) { fillOffer(st); loaded = true; }
@@ -263,6 +272,7 @@ async function setupServerBits() {
   } catch (e) { $("#votes").innerHTML = `<li class="bad">${esc(e.message)}</li>`; }
   try {
     const c = await api("/api/config");
+    if (c.public_url) window.PUBLIC_URL = c.public_url;
     if (c.support_url && /^https:\/\//.test(c.support_url)) {
       $("#money-text").textContent = "Helps pay for the server. The payment processor handles it; Hive never sees your payment details. Money doesn't buy credits.";
       const a = document.createElement("a"); a.className = "btn"; a.href = c.support_url; a.target = "_blank"; a.rel = "noopener noreferrer"; a.textContent = "Support Hive"; a.style.marginTop = "8px";
@@ -301,7 +311,20 @@ $("#toggle").onclick = async () => {
   try { await api("/api/settings", { ...(st.settings.configured ? {} : offer()), enabled: !st.settings.enabled }); render(await api("/api/state")); }
   catch (e) { msg($("#save-msg"), e.message, "bad"); }
 };
-$("#save").onclick = async () => { try { await api("/api/settings", offer()); msg($("#save-msg"), "Saved.", "ok"); } catch (e) { msg($("#save-msg"), e.message, "bad"); } };
+let saveTimer = null;
+$("#save").onclick = async () => {
+  try {
+    const before = (await api("/api/state")), o = offer();
+    await api("/api/settings", o);
+    const s = before.settings, training = before.status.task && s.enabled;
+    const heavy = ["cores", "ram_gb", "disk_gb", "bandwidth_gb", "gpu"].some((k) => String(s[k]) !== String(o[k]));
+    const text = !training ? "Saved." : heavy
+      ? "Saved. When and pause settings apply now; cores, memory and graphics chip apply from the next piece of work (a minute or two). No restart needed."
+      : "Saved and applied now.";
+    msg($("#save-msg"), text, "ok");
+    clearTimeout(saveTimer); saveTimer = setTimeout(() => msg($("#save-msg"), ""), training && heavy ? 9000 : 3000);
+  } catch (e) { msg($("#save-msg"), e.message, "bad"); }
+};
 $("#detect").onclick = async () => {
   msg($("#save-msg"), "Checking this computer…");
   try { det = await api("/api/detect", {}); const st = await api("/api/state"); fillOffer({ ...st, detect: det }); msg($("#save-msg"), "Updated the recommendations.", "ok"); }
@@ -309,8 +332,16 @@ $("#detect").onclick = async () => {
 };
 $("#donate").onclick = async () => {
   const m = $("#don-msg"); msg(m, "Sending…");
-  try { const r = await api("/api/donate", { target: $("#don-target").value, amount: Number($("#don-amount").value), idem: crypto.randomUUID() }); msg(m, `Thank you. Donated ${fmt(r.amount ?? $("#don-amount").value)} credits.`, "ok"); }
+  try { const r = await api("/api/donate", { target: $("#don-target").value, amount: Number($("#don-amount").value), idem: crypto.randomUUID() }); msg(m, `Thank you. Donated ${fmt($("#don-amount").value)} credits.`, "ok"); render(await api("/api/state")); }
   catch (e) { msg(m, e.message, "bad"); }
+};
+$("#don-max").onclick = async () => {
+  try {
+    const r = (await api("/api/me")).stored_record;
+    const free = Math.floor(Math.max(0, r.credits - (r.bonus_locked || 0)) * 10) / 10;
+    $("#don-amount").value = free;
+    msg($("#don-msg"), free > 0 ? `${free} credits is everything you can donate (the starting bonus stays for your own model).` : "Nothing to donate yet: earned credits show up after accepted work.");
+  } catch (e) { msg($("#don-msg"), "Nothing to donate yet.", "bad"); }
 };
 $("#inv-copy").onclick = async () => { try { await navigator.clipboard.writeText($("#inv-link").value); $("#inv-copy").textContent = "Copied"; } catch (e) { $("#inv-link").select(); } };
 $("#backup").onclick = async () => { try { const r = await api("/api/backup", {}); $("#key").textContent = r.key; $("#keybox").hidden = false; } catch (e) { msg($("#id-msg"), e.message, "bad"); } };
@@ -329,8 +360,23 @@ $("#forget").onclick = async () => {
   catch (e) { msg($("#id-msg"), e.message, "bad"); }
   $("#forget").dataset.sure = ""; $("#forget").textContent = "Forget me";
 };
+async function checkUpdate() {
+  try { const u = await api("/api/update"); $("#upd").hidden = !u.available; } catch (e) { }
+  setTimeout(checkUpdate, 30 * 60 * 1000);
+}
+$("#upd-go").onclick = async () => {
+  const st = await api("/api/state");
+  if (st.status.task && $("#upd-go").dataset.sure !== "1") { $("#upd-go").dataset.sure = "1"; $("#upd-go").textContent = "Update now (stops the current piece)"; return; }
+  $("#upd-go").disabled = true; $("#upd-msg").textContent = "Installing… Hive restarts by itself in a moment.";
+  try {
+    await api("/api/update", {});
+    const wait = async () => { try { await fetch("/api/update"); location.reload(); } catch (e) { setTimeout(wait, 1500); } };
+    setTimeout(wait, 4000);
+  } catch (e) { $("#upd-msg").textContent = e.message; $("#upd-go").disabled = false; }
+};
 poll();
 setupServerBits();
+checkUpdate();
 }
 </script>
 </body>

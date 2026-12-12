@@ -318,7 +318,9 @@
     }
     $('#tab-fp').textContent = me.fp;
     $('#tab-pub').textContent = me.pub;
-    const link = location.origin + '/?ref=' + await Hive.refCode(me.pub);
+    let site = 'https://thehivenet.web.app';
+    try { site = (await (await fetch('/api/config')).json()).public_url || site; } catch (e) { }
+    const link = site + '/?ref=' + await Hive.refCode(me.pub);
     $('#inv-link').value = link;
     $('#inv-copy').onclick = async () => { try { await navigator.clipboard.writeText(link); $('#inv-copy').textContent = 'Copied'; } catch (e) { $('#inv-link').select(); } };
     serverPub = await HiveID.kv('server_pub');
@@ -336,6 +338,14 @@
     if (battery) { $('#tab-charger-row').hidden = false; $('#tab-charger').checked = prefs.charger; $('#tab-charger').onchange = (e) => { prefs.charger = e.target.checked; savePrefs(); }; }
     $('#tab-start').onclick = () => running ? stop() : start();
     $('#own-form').onsubmit = propose; $('#don-form').onsubmit = donate;
+    $('#don-max').onclick = async () => {
+      try {
+        const r = (await (await fetch('/api/whoami/' + encodeURIComponent(me.pub))).json()).stored_record;
+        const free = Math.floor(Math.max(0, r.credits - (r.bonus_locked || 0)) * 10) / 10;
+        $('#don-amount').value = free;
+        $('#don-msg').textContent = free > 0 ? `${free} credits is everything you can donate (the starting bonus stays for your own model).` : 'Nothing to donate yet: earned credits show up after accepted work.';
+      } catch (e) { $('#don-msg').textContent = 'Nothing to donate yet.'; }
+    };
     document.addEventListener('visibilitychange', () => { if (worker && running) worker.postMessage({ type: 'pause', value: !!blockedReason() }); });
     setState('Stopped', 'press Start to help');
   }

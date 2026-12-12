@@ -4,7 +4,7 @@ import json, secrets, threading
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 from hive_core import signing
-from . import config, detect
+from . import config, detect, update
 
 TOKEN = secrets.token_urlsafe(24)
 HTML = Path(__file__).with_name("panel.html")
@@ -66,6 +66,11 @@ def make_handler(worker):
                     det["v"] = detect.detect()
                 return self.send(200, {"status": worker.status, "settings": config.settings(), "detect": det["v"], "usage": usage(worker),
                                        "local": config.state(), "server": config.SERVER, "pub": worker.c.pub})
+            if p == "/api/update":
+                try:
+                    return self.send(200, update.check(worker.c.http, worker.server_pub or config.SERVER_PUB))
+                except Exception as e:
+                    return self.send(200, {"available": False, "error": str(e)[:200]})
             proxied = {"/api/catalog": "/api/catalog", "/api/stats": "/api/stats", "/api/jobs": "/api/jobs",
                        "/api/me": f"/api/whoami/{worker.c.pub}", "/api/config": "/api/config"}
             if p in proxied:
@@ -109,13 +114,27 @@ def make_handler(worker):
                     r = worker.c.http.post(config.SERVER + "/api/estimate", json=o, timeout=30)
                     return self.send(r.status_code, r.json())
                 if p == "/api/propose":
-                    return self.send(200, worker.c.post("/api/propose/model", o))
+                    r = worker.c.post("/api/propose/model", o)
+                    try:
+                        worker.status["balance"] = worker.c.get(f"/api/whoami/{worker.c.pub}")["stored_record"]["credits"]
+                    except Exception:
+                        pass
+                    return self.send(200, r)
                 if p == "/api/propose-dataset":
                     return self.send(200, worker.c.post("/api/propose/dataset", o))
                 if p == "/api/donate":
-                    return self.send(200, worker.c.post("/api/donate", o))
+                    r = worker.c.post("/api/donate", o)
+                    if "balance" in r:
+                        worker.status["balance"] = r["balance"]  # header and totals update on the next poll
+                    return self.send(200, r)
                 if p == "/api/vote":
                     return self.send(200, worker.c.post("/api/vote", o))
+                if p == "/api/update":
+                    res = update.apply(worker.c.http, worker.server_pub or config.SERVER_PUB)
+                    if res.get("applied"):
+                        worker.stop_flag.set(); worker.kill()
+                        threading.Timer(1.0, update.restart).start()  # reply first, then restart into the new version
+                    return self.send(200, res)
                 if p == "/api/backup":
                     return self.send(200, {"key": config.KEYFILE.read_bytes().hex()})
                 if p == "/api/restore":

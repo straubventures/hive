@@ -166,7 +166,7 @@ input[type=range]{width:100%;accent-color:var(--honey);height:44px}
         <div class="don-opt" id="don-money"><b>Money</b><span class="small" id="don-money-text">Coming soon. Helps pay for the server; Hive never sees your payment details.</span></div>
       </div>
       <label for="don-target">To</label><select id="don-target"></select>
-      <label for="don-amount">Credits</label><input id="don-amount" type="number" min="0.1" step="0.1" value="5" required>
+      <label for="don-amount">Credits</label><div class="inv-row" style="margin:0"><input id="don-amount" type="number" min="0.1" step="0.1" value="5" required><button id="don-max" class="btn btn-small" type="button">Max</button></div>
       <button class="btn" type="submit">Donate</button>
       <p class="small mute">Your 50-credit starting bonus can only fund your own model.</p>
       <p id="don-msg" class="small" aria-live="polite"></p>

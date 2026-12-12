@@ -30,6 +30,7 @@ try {
   & $venvPy -m pip install --quiet --upgrade pip | Out-Null
   & $venvPy -m pip install --quiet "$tmp\src\core" "$tmp\src\worker"
   if ($LASTEXITCODE -ne 0) { Fail "pip install failed (see above)" }
+  Set-Content -Path (Join-Path $HomeDir "installed_sha") -Value $SrcSha -NoNewline
   $bin = Join-Path $HomeDir "venv\Scripts"
   $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
   if ($userPath -notlike "*$bin*") { [Environment]::SetEnvironmentVariable("Path", "$userPath;$bin", "User") }

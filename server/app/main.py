@@ -593,7 +593,8 @@ async def vote(req: Request):
 def site_config():
     """Public site settings (e.g. the money-donation link, once the owner sets one)."""
     m = store.get("meta", "site") or {}
-    return {"support_url": m.get("support_url") or os.environ.get("HIVE_SUPPORT_URL")}
+    return {"support_url": m.get("support_url") or os.environ.get("HIVE_SUPPORT_URL"),
+            "public_url": os.environ.get("HIVE_PUBLIC_URL", "https://thehivenet.web.app").rstrip("/")}  # invite links always use the public site
 
 
 @app.post("/api/admin/site")
@@ -839,6 +840,13 @@ def worker_source(origin: str) -> tuple[bytes, str]:
     raw = buf.getvalue()
     _src_cache[origin] = (raw, sha256(raw), stamp)
     return raw, _src_cache[origin][1]
+
+
+@app.get("/api/worker/version")
+def worker_version(req: Request):
+    """The newest worker source, signed with the server key so installed apps can trust the update."""
+    _, sha = worker_source(_origin(req))
+    return {"sha": sha, "sig": SERVER_KEY.sign(f"hive-worker-src:{sha}".encode())}
 
 
 @app.get("/dl/hive-src.tar.gz")
