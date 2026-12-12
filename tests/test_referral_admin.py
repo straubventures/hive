@@ -78,3 +78,21 @@ def test_lease_survives_restart():
     t = main.coord.lease(j, "somepub")
     main.coord.state.clear()  # what a restart loses
     assert t["task_id"] in main.coord.st(j["id"]).leases
+
+
+def test_votes_cost_real_work():
+    R = {"arch": "small-cnn", "dataset": "mnist", "config": {"channels": 1, "size": 28, "classes": 10, "width": 8},
+         "train": {"updates_per_round": 4, "batch_size": 8, "local_steps": 1, "lr": 0.001}}
+    main.store.put("jobs", "vote-job", {"id": "vote-job", "kind": "commons", "status": "running", "round": 0, "recipe": R,
+                                        "title": "t", "created": 0})
+    fresh = signing.Identity.generate(); post(fresh, "/api/worker/hello", {})
+    pf = signing.key_id(fresh.bundle)
+    main.ledger(pf, 1.0, "work", "j", dedup=f"work:v1-{pf}")
+    r = post(fresh, "/api/vote", {"job": "vote-job"})
+    assert r.status_code == 403 and "60" in r.json()["detail"]  # one piece of work isn't enough
+    for i in range(60):
+        main.ledger(pf, 1.0, "work", "j", dedup=f"work:v{i + 2}-{pf}")
+    r = post(fresh, "/api/vote", {"job": "vote-job", "k": 2})
+    assert r.status_code == 200 and r.json() == {"votes": 1, "voted": True}
+    w = main.store.get("workers", pf); w["last_work"] = int(time.time()) - 31 * 86400; main.store.put("workers", pf, w)
+    assert main.coord.active_votes(main.store.get("jobs", "vote-job")) == 0  # inactive keys stop counting

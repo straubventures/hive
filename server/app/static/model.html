@@ -51,6 +51,7 @@
   </div>
 </footer>
 <script src="/js/site.js"></script>
+<script src="/js/playground.js"></script>
 <script>
 (async () => {
   const H = Hive, esc = H.esc, body = document.getElementById("body");
@@ -86,12 +87,31 @@
         <div><dt>Budget</dt><dd>${H.credits(j.cost)} cr</dd></div>
         <div><dt>Credits donated</dt><dd>${H.credits(j.donated || 0)}</dd></div>
       </dl>
-      ${j.kind === "commons" ? `<p class="note"><strong>${H.votes(j.votes)}</strong> from members. Hive Commons models are chosen by member vote, one vote per member whose computer has helped, and leftover capacity is split by votes (no model gets more than a quarter once there are four or more).${j.share != null ? ` This one gets about <strong>${Math.round(j.share * 100)}%</strong> of Commons computers right now.` : ""} Vote from the <a href="/contribute.html">tab page</a> or the app.</p>` : ""}
+      ${j.kind === "commons" ? `<p class="note"><strong>${H.votes(j.votes)}</strong> from members. Hive Commons models are chosen by member vote, one vote per member whose computer has earned 60 credits by helping (and helped in the last 30 days, so wiping your browser doesn't give you extra votes), and leftover capacity is split by votes (no model gets more than a quarter once there are four or more).${j.share != null ? ` This one gets about <strong>${Math.round(j.share * 100)}%</strong> of Commons computers right now.` : ""} Vote from the <a href="/contribute.html">tab page</a> or the app.</p>` : ""}
       ${j.kind === "ops" ? '<p class="note">This is network operations work (verification, evaluating finished models, dataset screening). It may use up to 10% of capacity, only while such work exists.</p>' : ""}
       <div>${H.bar(j)}</div>
     </div>
   </section>
 
+
+  ${j.weights_url && (r.arch === "tiny-gpt" || r.arch === "small-cnn") ? `<section class="band" aria-labelledby="use-h" style="border-top:1px solid var(--soft)">
+    <div class="wrap grid-2" style="align-items:start">
+      <div>
+        <h2 id="use-h">Try it</h2>
+        <div id="playground"></div>
+        ${j.status === "running" || j.status === "paused" ? `<p class="small mute" style="margin-top:12px">Still training (round ${H.num(j.round)}), so it gets better over time. You always get the newest weights.</p>` : ""}
+      </div>
+      <div>
+        <h2>Use it yourself</h2>
+        <p>Every Hive model is free for anyone to download and use, commercially or not (MIT licence).</p>
+        <p><a class="btn btn-primary" href="/api/jobs/${encodeURIComponent(j.id)}/package.zip" download>Download the model</a></p>
+        <p class="small mute">A zip with the weights, a short README and a ready-to-run Python script. On a computer with Python:</p>
+        <pre><code>pip install torch safetensors pillow
+python use.py ${r.arch === "tiny-gpt" ? '"Once upon a time"' : "picture.png"}</code></pre>
+        <p class="small mute">On a phone, use "Try it" here; you can add this page to your home screen.</p>
+      </div>
+    </div>
+  </section>` : ""}
   <section class="band band-panel" aria-labelledby="curve">
     <div class="wrap">
       <h2 id="curve">Training curve</h2>
@@ -130,7 +150,7 @@
       <div>
         <h2 id="weights-h">Weights</h2>
         ${j.weights_url ? `<p>The current averaged weights, round ${H.num(j.round)}, as a safetensors file.</p>
-          <p><a class="btn btn-primary" href="${esc(j.weights_url)}" download>Download weights</a></p>
+          <p><a class="btn" href="${esc(j.weights_url)}" download>Weights only (.safetensors)</a></p>
           <p class="small">SHA-256<br><span class="hash">${esc(j.weights_sha || "–")}</span></p>` : '<p class="mute">Weights appear here once the first round is averaged.</p>'}
       </div>
       <div>
@@ -190,6 +210,8 @@
     svg.innerHTML = g;
   }
   draw();
+  const pg = document.getElementById("playground");
+  if (pg) H.playground(pg, j);
   if ("ResizeObserver" in window) new ResizeObserver(draw).observe(svg);
 
   document.getElementById("flag").addEventListener("submit", async (e) => {

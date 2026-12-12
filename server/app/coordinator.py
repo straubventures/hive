@@ -124,9 +124,21 @@ class Coordinator:
                 best = (score, j)
         return best[1] if best else None
 
+    def active_votes(self, job):
+        """Votes from keys that earned the right by working and helped recently."""
+        if "voters" not in job:
+            return job.get("votes", 0)
+        cutoff = time.time() - recipes.VOTE_ACTIVE_DAYS * 86400
+        n = 0
+        for pub in job.get("voters", []):
+            w = self.s.get("workers", pub) or {}
+            if w.get("work_credits", 0) >= recipes.VOTE_AFTER_WORK and w.get("last_work", 0) >= cutoff:
+                n += 1
+        return n
+
     def commons_shares(self):
         """Target share of Commons computers for each running Commons model."""
-        return recipes.commons_shares({j["id"]: j.get("votes", 0) for j in self.s.all("jobs")
+        return recipes.commons_shares({j["id"]: self.active_votes(j) for j in self.s.all("jobs")
                                        if j.get("status") == "running" and j.get("kind") == "commons"})
 
     def lease(self, job, pub):

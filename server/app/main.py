@@ -1,6 +1,6 @@
 """Hive server: public registry, anonymous credit ledger, review queue and
 training coordinator. Request logging is disabled; no IPs are read or stored."""
-import asyncio, json, os, re, secrets, time
+import asyncio, io, json, os, re, secrets, time
 from pathlib import Path
 from fastapi import FastAPI, Request, HTTPException, Header
 from fastapi.responses import Response, FileResponse, JSONResponse
@@ -60,6 +60,7 @@ def ledger(pub, amount, reason, ref=None, dedup=None):
     if reason == "work":
         w["accepted"] = w.get("accepted", 0) + 1
         w["work_credits"] = round(w.get("work_credits", 0) + amount, 3)
+        w["last_work"] = int(time.time())
         if w["accepted"] == BONUS_AFTER and not w.get("bonus"):
             w["bonus"] = True
             w["credits"] = round(w["credits"] + FIRST_WORK_BONUS, 3)
@@ -232,6 +233,9 @@ def pub_job(j, full=False):
     keys = ["id", "title", "purpose", "status", "kind", "round", "recipe", "created", "started", "finished",
             "accepted", "compute_flops", "proposer", "review", "escrow", "cost", "donated", "votes"]
     out = {k: j.get(k) for k in keys}
+    if j.get("kind") == "commons":
+        out["votes"] = coord.active_votes(j)
+    out["labels"] = job_labels(j) if j.get("recipe", {}).get("arch") == "small-cnn" else None
     out["params"] = recipes.param_count(j["recipe"])
     out["memory_mb"] = recipes.memory_mb(j["recipe"])
     out["contributors"] = len(j.get("contributors", {}))
@@ -306,6 +310,77 @@ def job_weights(jid: str):
         raise HTTPException(404)
     return Response(blobs.get(j["weights_blob"]), media_type="application/octet-stream", headers={
         "Content-Disposition": f'attachment; filename="{jid}-round{j["round"]}.safetensors"'})
+
+
+_pkg_cache = {}
+
+
+def job_labels(j):
+    ds = store.get("datasets", j["recipe"].get("dataset")) or {}
+    if ds.get("labels"):
+        return ds["labels"]
+    if "mnist" in (j["recipe"].get("dataset") or "") and j["recipe"]["config"].get("classes") == 10:
+        return [str(i) for i in range(10)]
+    return None
+
+
+@app.get("/api/jobs/{jid}/package.zip")
+def job_package(jid: str):
+    """Everything needed to run a model offline: weights, model card, the model code, a script."""
+    import zipfile
+    j = store.get("jobs", jid)
+    if not j or not j.get("weights_blob") or j.get("status") == "rejected":
+        raise HTTPException(404)
+    key = (jid, j.get("weights_sha"))
+    if key not in _pkg_cache:
+        r = j["recipe"]
+        card = {"id": jid, "title": j["title"], "purpose": j.get("purpose"), "arch": r["arch"], "config": r["config"],
+                "dataset": r.get("dataset"), "round": j["round"], "status": j["status"],
+                "weights_sha256": j.get("weights_sha"), "val_loss": (j.get("history") or [{}])[-1].get("val_loss"),
+                "labels": job_labels(j), "invert_light_background": "mnist" in (r.get("dataset") or ""),
+                "page": f"{PUBLIC_URL or ''}/model.html?id={jid}", "license": "MIT"}
+        how = 'python use.py "Once upon a time"' if r["arch"] == "tiny-gpt" else "python use.py picture.png"
+        readme = f"""# {j['title']}
+
+{j.get('purpose') or ''}
+
+Trained by volunteers on the Hive network ({card['page']}).
+Round {j['round']} ({j['status']}). Dataset: {r.get('dataset')}. Free to use under the MIT licence.
+
+## Run it
+
+    pip install torch safetensors pillow
+    {how}
+
+## Files
+
+- weights.safetensors: the weights (SHA-256 {j.get('weights_sha')})
+- model.json: architecture, settings and labels
+- hive_model.py: the model code (plain PyTorch)
+- use.py: a small script that runs it
+
+In your own code:
+
+    import json, torch
+    from safetensors.torch import load_file
+    from hive_model import build
+    card = json.load(open("model.json"))
+    model = build(card["arch"], card["config"])
+    model.load_state_dict(load_file("weights.safetensors"), strict=False)
+"""
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+            base = f"{jid}/"
+            z.writestr(base + "weights.safetensors", blobs.get(j["weights_blob"]))
+            z.writestr(base + "model.json", json.dumps(card, indent=2))
+            z.writestr(base + "hive_model.py", (ROOT.parents[1] / "core" / "hive_core" / "models.py").read_text())
+            z.writestr(base + "use.py", (ROOT / "package" / "use.py").read_text())
+            z.writestr(base + "README.md", readme)
+            z.writestr(base + "LICENSE", "MIT License. See https://github.com/straubventures/hive/blob/main/LICENSE\n")
+        _pkg_cache.clear()  # keep only the newest package in memory
+        _pkg_cache[key] = buf.getvalue()
+    return Response(_pkg_cache[key], media_type="application/zip", headers={
+        "Content-Disposition": f'attachment; filename="{jid}-round{j["round"]}.zip"'})
 
 
 @app.get("/api/datasets")
@@ -576,8 +651,10 @@ async def vote(req: Request):
         return cached
     jid = clean(o.get("job"), 80)
     w = store.get("workers", pub)
-    if not w or w.get("accepted", 0) < 1:
-        raise HTTPException(403, "votes come from members whose computer has helped at least once")
+    done = (w or {}).get("work_credits", 0)
+    if done < recipes.VOTE_AFTER_WORK:
+        raise HTTPException(403, f"Voting opens once your computer has earned {recipes.VOTE_AFTER_WORK:g} credits by helping "
+                                 f"(you're at {done:g}). This keeps one person from voting many times.")
     j = store.get("jobs", jid)
     if not j or j.get("kind") != "commons" or j["status"] not in ("running", "review", "paused"):
         raise HTTPException(404, "only Hive Commons models take votes")
@@ -586,7 +663,8 @@ async def vote(req: Request):
         voters.discard(pub)
     else:
         voters.add(pub)
-    j["voters"], j["votes"] = sorted(voters), len(voters)
+    j["voters"] = sorted(voters)
+    j["votes"] = coord.active_votes(j)
     store.put("jobs", jid, j)
     return idem_put(ikey, {"votes": j["votes"], "voted": pub in voters})
 

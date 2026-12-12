@@ -29,6 +29,11 @@ OPS_SHARE_CAP = 0.10  # network operations (verification, evaluation, screening)
 # COMMONS_CAP_MIN_MODELS models, none gets more than COMMONS_MAX_SHARE; the rest
 # goes to the others in proportion to their votes.
 COMMONS_MAX_SHARE = 0.25
+# Votes cost real work, so one person can't wipe their browser and vote again:
+# a key can vote after VOTE_AFTER_WORK credits of accepted work, and its votes
+# count only while it has helped within VOTE_ACTIVE_DAYS.
+VOTE_AFTER_WORK = 60.0
+VOTE_ACTIVE_DAYS = 30
 COMMONS_CAP_MIN_MODELS = 4
 
 
