@@ -100,8 +100,14 @@ a{color:var(--honey)}
   </section>
 
   <section>
-    <h2>Vote for a Hive Commons model</h2>
-    <p class="small mute">One vote per member whose computer has earned 60 credits by helping and helped in the last 30 days. Computers are split by votes: more votes, more computers (once there are several, a model past a quarter keeps gaining more slowly and never reaches 60%).</p>
+    <h2>How computers are shared</h2>
+    <ol class="small" style="padding-left:20px;margin:6px 0 10px">
+        <li><b>Running Hive, up to 10%:</b> checking work, testing models, screening data.</li>
+        <li><b>Projects with credits go first</b>, split by credits left, until they run out. Credits come from whoever proposed it and from donations.</li>
+        <li><b>Everything else is shared by votes.</b> More votes, more computers. Past a quarter a project gains more slowly and never reaches 60%.</li>
+      </ol>
+      <p class="small mute">Every project is equal; nobody gets priority. You can vote once your computer has earned 500 credits by helping (and helped in the last 30 days).</p>
+    <h2 style="margin-top:16px">Vote</h2>
     <ul class="list" id="votes"><li class="mute">Loading…</li></ul>
     <p class="msg" id="vote-msg"></p>
     <h2 style="margin-top:22px">Invite friends, both get 100 credits</h2>
@@ -116,7 +122,7 @@ a{color:var(--honey)}
       <div class="opt on"><b>Credits you earned</b><div class="small mute">Your computer's work goes to a model you choose.</div></div>
       <div class="opt" id="money"><b>Money</b><div class="small mute" id="money-text">Coming soon. Helps pay for the server; Hive never sees your payment details.</div></div>
     </div>
-    <label for="don-target">To</label><select id="don-target"></select>
+    <label for="don-target">To a project (it trains first until your credits are used)</label><select id="don-target"></select>
     <label for="don-amount">Credits</label><div class="row"><input id="don-amount" type="number" min="0.1" step="0.1" value="5" style="flex:1"><button id="don-max" type="button">Max</button></div>
     <div class="row" style="margin-top:10px"><button id="donate" type="button">Donate credits</button></div>
     <p class="small mute">Your 50-credit starting bonus can only fund your own model.</p>
@@ -268,9 +274,9 @@ async function poll() {
 async function setupServerBits() {
   try {
     const jobs = await api("/api/jobs");
-    const cs = jobs.filter((j) => j.kind === "commons" && ["running", "review", "paused"].includes(j.status));
-    $("#votes").innerHTML = cs.length ? cs.map((j) => `<li><span><a href="${esc(SERVER)}/model.html?id=${encodeURIComponent(j.id)}" target="_blank" rel="noopener">${esc(j.title)}</a><br><span class="small mute"><span data-votes="${esc(j.id)}">${j.votes || 0}</span> votes${j.share != null ? ` · gets ${Math.round(j.share * 100)}% of Commons computers` : ""}</span></span><button type="button" data-vote="${esc(j.id)}">Vote</button></li>`).join("") : '<li class="mute">No Commons models right now.</li>';
-    $("#don-target").innerHTML = '<option value="commons">Hive Commons (the network picks)</option>' + jobs.filter((j) => j.status === "running").map((j) => `<option value="${esc(j.id)}">${esc(j.title)}</option>`).join("");
+    const cs = jobs.filter((j) => j.kind !== "ops" && ["running", "review", "paused"].includes(j.status));
+    $("#votes").innerHTML = cs.length ? cs.map((j) => `<li><span><a href="${esc(SERVER)}/model.html?id=${encodeURIComponent(j.id)}" target="_blank" rel="noopener">${esc(j.title)}</a><br><span class="small mute">${j.credits_left > 0 ? `${fmt(j.credits_left)} credits left · trains first` : `<span data-votes="${esc(j.id)}">${j.votes || 0}</span> votes${j.share != null ? ` · ${Math.round(j.share * 100)}% of vote-shared computers` : ""}`}</span></span><button type="button" data-vote="${esc(j.id)}">Vote</button></li>`).join("") : '<li class="mute">No projects right now.</li>';
+    $("#don-target").innerHTML = jobs.filter((j) => j.status === "running" && j.kind !== "ops").map((j) => `<option value="${esc(j.id)}">${esc(j.title)}</option>`).join("");
   } catch (e) { $("#votes").innerHTML = `<li class="bad">${esc(e.message)}</li>`; }
   try {
     const c = await api("/api/config");

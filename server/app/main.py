@@ -310,14 +310,15 @@ def pub_job(j, full=False):
     keys = ["id", "title", "purpose", "status", "kind", "round", "recipe", "created", "started", "finished",
             "accepted", "compute_flops", "proposer", "review", "escrow", "cost", "donated", "votes"]
     out = {k: j.get(k) for k in keys}
-    if j.get("kind") == "commons":
+    if j.get("kind") != "ops":
         out["votes"] = coord.active_votes(j)
+        out["credits_left"] = recipes.credits_left(j)
     out["labels"] = job_labels(j) if j.get("recipe", {}).get("arch") == "small-cnn" else None
     out["params"] = recipes.param_count(j["recipe"])
     out["memory_mb"] = recipes.memory_mb(j["recipe"])
     out["contributors"] = len(j.get("contributors", {}))
-    if j.get("kind") == "commons" and j.get("status") == "running":
-        out["share"] = round(coord.commons_shares().get(j["id"], 0), 4)  # share of Commons computers, by votes
+    if j.get("kind") != "ops" and j.get("status") == "running" and out["credits_left"] <= 0:
+        out["share"] = round(coord.vote_shares().get(j["id"], 0), 4)  # share of the vote-shared computers
     h = j.get("history", [])
     out["val_loss"] = h[-1]["val_loss"] if h else None
     if full:
@@ -345,7 +346,7 @@ def stats():
             "members": len(store.all("workers")), "training": sum(j["status"] == "running" for j in jobs),
             "finished": sum(j["status"] == "done" for j in jobs), "updates": sum(j.get("accepted", 0) for j in jobs),
             "pflops": round(flops / 1e15, 2), "datasets": sum(d["status"] == "approved" for d in store.all("datasets")),
-            "commons_donated": (store.get("meta", "commons") or {}).get("donated", 0), "server_key": SERVER_PUB}
+            "server_key": SERVER_PUB}
 
 
 @app.get("/api/catalog")
@@ -685,7 +686,8 @@ async def propose_dataset(req: Request):
 
 @app.post("/api/donate")
 async def donate(req: Request):
-    """Give credits to a model in training (extends its budget) or to Hive Commons."""
+    """Give credits to a project in training. While it has credits it trains ahead of the
+    projects that share computers by votes; 1 credit donated buys 1 credit of training."""
     pub, body = await signed(req)
     o = json.loads(body)
     ikey, cached = idem_get(pub, "/api/donate", o)
@@ -695,32 +697,24 @@ async def donate(req: Request):
         amount = round(float(o.get("amount", 0)), 3)
     except (TypeError, ValueError):
         raise HTTPException(400, "amount must be a number")
-    target = clean(o.get("target") or "commons", 80)
+    target = clean(o.get("target"), 80)
     w = store.get("workers", pub)
     free = round((w["credits"] - w.get("bonus_locked", 0)) if w else 0, 3)
     if amount <= 0 or free < amount:
         raise HTTPException(400, f"you can donate up to {max(free, 0)} credits (the starting bonus can only fund your own model)")
-    j = None
-    if target != "commons":
-        j = store.get("jobs", target)
-        if not j or j["status"] not in ("running", "review", "paused"):
-            raise HTTPException(404, "that model isn't accepting donations")
+    j = store.get("jobs", target) if target else None
+    if not j or j.get("kind") == "ops" or j["status"] != "running":
+        raise HTTPException(404, "pick a project that's training now")
     ledger(pub, -amount, "donation", target, dedup=f"donate:{ikey or secrets.token_hex(8)}")
-    if j and j.get("kind") == "member":
-        j["escrow"] = round(j.get("escrow", 0) + amount, 3)
-    if j:
-        j["donated"] = round(j.get("donated", 0) + amount, 3)
-        store.put("jobs", j["id"], j)
-    m = store.get("meta", "commons") or {"donated": 0}
-    if not j:
-        m["donated"] = round(m["donated"] + amount, 3)
-        store.put("meta", "commons", m)
-    return idem_put(ikey, {"ok": True, "balance": store.get("workers", pub)["credits"]})
+    j["funding"] = round((j.get("funding") or 0) + amount, 3)
+    j["donated"] = round(j.get("donated", 0) + amount, 3)
+    store.put("jobs", j["id"], j)
+    return idem_put(ikey, {"ok": True, "balance": store.get("workers", pub)["credits"], "credits_left": recipes.credits_left(j)})
 
 
 @app.post("/api/vote")
 async def vote(req: Request):
-    """One vote per contributing member per Hive Commons model; computers are split by vote share."""
+    """One vote per qualifying member per project; projects without credits share computers by votes."""
     pub, body = await signed(req)
     o = json.loads(body)
     ikey, cached = idem_get(pub, "/api/vote", o)
@@ -733,8 +727,8 @@ async def vote(req: Request):
         raise HTTPException(403, f"Voting opens once your computer has earned {recipes.VOTE_AFTER_WORK:g} credits by helping "
                                  f"(you're at {done:g}). This keeps one person from voting many times.")
     j = store.get("jobs", jid)
-    if not j or j.get("kind") != "commons" or j["status"] not in ("running", "review", "paused"):
-        raise HTTPException(404, "only Hive Commons models take votes")
+    if not j or j.get("kind") == "ops" or j["status"] not in ("running", "review", "paused"):
+        raise HTTPException(404, "that project isn't taking votes")
     voters = set(j.get("voters", []))
     if pub in voters:
         voters.discard(pub)
@@ -951,13 +945,13 @@ async def admin_shard(did: str, req: Request, val: int = 0, authorization: str |
 
 @app.post("/api/admin/job")
 async def admin_job(req: Request, authorization: str | None = Header(None)):
-    """Create a Hive Commons job (funded by the network rather than a member)."""
+    """Create a project as Hive (no credits of its own, so it trains on votes like any other)."""
     admin(authorization, owner_only=True)
     o = await req.json()
     r = recipes.validate(o["recipe"])
     jid = o.get("id") or secrets.token_hex(4)
     j = {"id": jid, "title": clean(o["title"], 80), "purpose": clean(o["purpose"], 1200), "recipe": r,
-         "status": "review", "kind": "commons", "proposer": "Hive Commons", "created": now(), "round": 0,
+         "status": "review", "kind": "commons", "proposer": "Hive", "created": now(), "round": 0,
          "history": [], "cost": recipes.job_cost(r)}
     store.put("jobs", jid, j)
     return pub_job(j)

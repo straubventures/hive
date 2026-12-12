@@ -75,7 +75,7 @@
     location.search = v ? "?who=" + encodeURIComponent(v) : "";
   });
   const reasonText = (e) => {
-    const ref = e.ref ? (e.ref === "commons" ? "Hive Commons" : `<a href="/model.html?id=${encodeURIComponent(e.ref)}">${esc(e.ref)}</a>`) : "";
+    const ref = e.ref ? (e.ref === "commons" ? "Hive (old shared pool)" : `<a href="/model.html?id=${encodeURIComponent(e.ref)}">${esc(e.ref)}</a>`) : "";
     const map = { work: "Verified training work", donation: "Donated credits", refund: "Refund", "reserved for model proposal": "Reserved for a model proposal" };
     return esc(map[e.reason] || e.reason) + (ref ? ` <span class="mute">·</span> ${ref}` : "");
   };

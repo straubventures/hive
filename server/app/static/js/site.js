@@ -134,8 +134,8 @@
     return `<div class="bar-label"><span>Round ${H.num(p.round)} of ${H.num(p.total)}</span><span>${p.pct.toFixed(p.pct < 10 ? 1 : 0)}%</span></div>
       <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="${p.total}" aria-valuenow="${p.round}" aria-label="Training progress"><i style="width:${p.pct}%"></i></div>`;
   };
-  H.proposer = (p, kind) => (kind === "ops" ? "Network operations" : !p || p === "Hive Commons" ? "Hive Commons" : p);
-  H.kindLabel = (k) => ({ ops: "Network operations", commons: "Hive Commons", member: "Member model" }[k] || k || "");
+  H.proposer = (p, kind) => (kind === "ops" ? "Running Hive" : !p || p === "Hive Commons" ? "Hive" : p);
+  H.kindLabel = (k) => ({ ops: "Running Hive", commons: "Project", member: "Project" }[k] || k || "");
   H.votes = (n) => `${H.num(n || 0)} vote${n === 1 ? "" : "s"}`;
   // Model card used on the home page and the registry.
   H.card = (j) => `
@@ -148,7 +148,7 @@
           <span>loss <b>${H.loss(j.val_loss)}</b></span>
           <span><b>${H.num(j.contributors)}</b> contributors</span>
         </div>
-        <div class="meta"><span>by <b>${H.esc(H.proposer(j.proposer, j.kind))}</b></span>${j.kind === "commons" ? `<span><b>${H.votes(j.votes)}</b></span>` : ""}<span>${H.esc(H.ago(j.created))}</span></div>
+        <div class="meta"><span>by <b>${H.esc(H.proposer(j.proposer, j.kind))}</b></span>${j.kind !== "ops" ? `<span><b>${j.credits_left > 0 ? H.credits(j.credits_left) + " credits left" : H.votes(j.votes)}</b></span>` : ""}<span>${H.esc(H.ago(j.created))}</span></div>
         ${H.bar(j)}
       </a>`;
 

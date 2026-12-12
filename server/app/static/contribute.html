@@ -138,8 +138,14 @@ input[type=range]{width:100%;accent-color:var(--honey);height:44px}
 <section class="band band-panel">
   <div class="wrap grid-3">
     <div class="card">
-      <h3>Vote for a Hive Commons model</h3>
-      <p class="small mute">One vote per member whose computer has earned 60 credits by helping and helped in the last 30 days. Computers are split by votes: more votes, more computers (once there are several, a model past a quarter keeps gaining more slowly and never reaches 60%).</p>
+      <h3>How computers are shared</h3>
+      <ol class="small" style="padding-left:20px;margin:6px 0 10px">
+        <li><b>Running Hive, up to 10%:</b> checking work, testing models, screening data.</li>
+        <li><b>Projects with credits go first</b>, split by credits left, until they run out. Credits come from whoever proposed it and from donations.</li>
+        <li><b>Everything else is shared by votes.</b> More votes, more computers. Past a quarter a project gains more slowly and never reaches 60%.</li>
+      </ol>
+      <p class="small mute">Every project is equal; nobody gets priority. You can vote once your computer has earned 500 credits by helping (and helped in the last 30 days).</p>
+      <h3 style="margin-top:14px">Vote</h3>
       <ul class="vote-list" id="vote-list"><li class="mute">Loading…</li></ul>
       <p id="vote-msg" class="small" aria-live="polite"></p>
       <dialog id="vote-dlg" aria-labelledby="vd-title">
@@ -166,7 +172,7 @@ input[type=range]{width:100%;accent-color:var(--honey);height:44px}
         <div class="don-opt on"><b>Credits you earned</b><span class="small">Your computer's work goes to a model you choose.</span></div>
         <div class="don-opt" id="don-money"><b>Money</b><span class="small" id="don-money-text">Coming soon. Helps pay for the server; Hive never sees your payment details.</span></div>
       </div>
-      <label for="don-target">To</label><select id="don-target"></select>
+      <label for="don-target">To a project (it trains first until your credits are used)</label><select id="don-target"></select>
       <label for="don-amount">Credits</label><div class="inv-row" style="margin:0"><input id="don-amount" type="number" min="0.1" step="0.1" value="5" required><button id="don-max" class="btn btn-small" type="button">Max</button></div>
       <button class="btn" type="submit">Donate</button>
       <p class="small mute">Your 50-credit starting bonus can only fund your own model.</p>

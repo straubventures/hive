@@ -121,7 +121,7 @@ document.getElementById("sug").addEventListener("submit", async (e) => {
           <tr><td>Review</td><td>${review(d.review)}</td></tr>
           ${d.status === "notice" && d.notice_until ? `<tr><td>Public notice</td><td>Usable ${esc(H.ago(d.notice_until))} unless a flag stops it</td></tr>` : ""}
           <tr><td>Screening</td><td>${screenText(d.screen)}</td></tr>
-          <tr><td>Proposed by</td><td>${esc(d.proposer || "Hive Commons")}</td></tr>
+          <tr><td>Proposed by</td><td>${esc(d.proposer || "Hive")}</td></tr>
         </tbody></table></div>
         <details>
           <summary>SHA-256 of every shard (${H.num(d.shards.length + (d.val_shard ? 1 : 0))})</summary>

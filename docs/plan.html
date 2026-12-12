@@ -159,9 +159,9 @@ ul{margin:0;padding-left:20px}li{margin:0 0 6px}
 <tr><td>Starting bonus</td><td>50 credits</td><td>Paid once, when your computer's first piece of work is accepted</td></tr>
 <tr><td>Invite bonus</td><td>100 credits each</td><td>When an invited friend has done ~60 credits of accepted work, inviter and friend both get 100 (cap 10 per inviter; own-model only; the invite link is forgotten once paid)</td></tr>
 <tr><td>Network operations reserve</td><td>Up to 10%, only when needed</td><td>Verification, evaluating finished models and screening datasets always get capacity. When there is no such work, the 10% goes back to everyone else</td></tr>
-<tr><td>Who goes first</td><td>Operations, then models members paid for, then Hive Commons</td><td>Nobody's research gets priority, including yours: you pay credits like any member</td></tr>
-<tr><td>Hive Commons models</td><td>Chosen by member vote</td><td>One vote per member whose computer has earned 60 credits by helping and helped in the last 30 days. Leftover capacity is split by vote share; once there are 4+ models a soft cap applies: shares follow votes up to 25%, then bend toward a 60% ceiling they never reach; the freed capacity goes to the others by votes</td></tr>
-<tr><td>Donating credits</td><td>Any amount</td><td>Give credits to any model in training (it gets more capacity) or to Hive Commons</td></tr>
+<tr><td>How computers are shared</td><td>Running Hive (≤10%), then projects with credits, then by votes</td><td>Only two kinds of compute: running Hive and projects. Every project is equal; nobody gets priority, including you</td></tr>
+<tr><td>Votes</td><td>After 500 credits of work</td><td>Projects without credits share computers by votes; soft cap past 25%, never reaching 60%. Voters must have helped in the last 30 days</td></tr>
+<tr><td>Credits for a project</td><td>Proposer + donations</td><td>A project with credits trains first, split by credits left, until they run out (1.25 per unit for everyone). No general pool</td></tr>
 <tr><td>Buying or selling credits</td><td>Not possible</td><td>Keeps it from looking or acting like a crypto token</td></tr>
 </tbody></table>
 <h3 style="margin-top:22px">Worked example: 100 members for a month</h3>
@@ -169,7 +169,7 @@ ul{margin:0;padding-left:20px}li{margin:0 0 6px}
 <div class="flow" style="grid-template-columns:repeat(3,minmax(0,1fr))">
 <div><b>10,000</b>units of compute donated in total</div>
 <div><b>1,800</b>units go to members' own models (2,250 credits ÷ 1.25)</div>
-<div><b>8,200</b>units, 82%, go to Hive Commons models that members vote for</div>
+<div><b>8,200</b>units, 82%, go to projects by vote</div>
 </div>
 <p style="margin-top:14px">The margin is in compute, which is what the network makes, and it belongs to the community through the vote, not to the admins. If you later want money to run it, the clean route is to let universities or companies <b>sponsor</b> Commons models for cash, never to sell members' credits. One open choice: credits could expire after 12 months of inactivity, which stops a large pile of unspent bonuses being cashed in at once. Currently they don't expire.</p>
 </div></section>
@@ -193,7 +193,7 @@ ul{margin:0;padding-left:20px}li{margin:0 0 6px}
 </tbody></table>
 <h3 style="margin-top:22px">Keep people coming back</h3>
 <ul><li>Public leaderboard of anonymous keys ("hx-3f9a gave 412 compute hours") and named teams people can choose to join.</li>
-<li>Members vote on which Commons model to train next.</li>
+<li>Members with 500+ credits of work vote; projects without credits share computers by votes.</li>
 <li>Every finished model gets a page with download, samples and the contributor count: a thing to share.</li></ul>
 <p style="margin-top:14px"><b>Measuring it</b> without breaking the privacy promise: use only the public counters the site already shows (members, online now, compute donated). No analytics, no tracking links. Say "no crypto, no token, credits can't be sold" in the first line of every launch post.</p>
 </div></section>
@@ -231,7 +231,7 @@ ul{margin:0;padding-left:20px}li{margin:0 0 6px}
 <tr><td>App worker: detect, sandboxed trainer (no network, writes only its own folder)</td><td>Python + PyTorch</td><td><span class="pill done">First task trained and accepted</span></td></tr><tr><td>App control panel: sliders, credits, train a model</td><td>Local page at 127.0.0.1:7777; one-line installer (curl | sh) pinned to the server's key</td><td><span class="pill done">Working locally</span></td></tr><tr><td>Tab worker: train in the browser, no install</td><td>TensorFlow.js in a Web Worker, same models and weights; checks its graphics backend against the CPU at startup and skips one that computes wrongly (WebGPU did on the test Mac, so it uses WebGL)</td><td><span class="pill done">Work accepted in Chrome</span></td></tr>
 <tr><td>Recipe catalog: tiny GPT, CNN image classifier</td><td>Built into worker</td><td><span class="pill done">Done</span></td></tr><tr><td>Launch datasets: TinyStories, 16 Gutenberg novels, MNIST</td><td>Hashed shards, screened</td><td><span class="pill done">Done</span></td></tr>
 <tr><td>Invite bonus: 100 credits each when an invited friend has helped ~1 hour (cap 10)</td><td>Server + tab page + app</td><td><span class="pill done">Working locally</span></td></tr><tr><td>Verification (held-out loss check) and credit payouts</td><td>Server</td><td><span class="pill done">Working locally</span></td></tr>
-<tr><td>Economics: 1.25× spend price, 10% operations reserve, neutral scheduling, Commons voting, credit donations</td><td>Server</td><td><span class="pill done">Working locally</span></td></tr><tr><td>Post-quantum identities: ML-DSA-65 + Ed25519 hybrid, both must verify</td><td>App and browser, tested across both</td><td><span class="pill done">Done</span></td></tr><tr><td>Deploy: Cloud Run + Firebase Hosting</td><td>Project hive-volunteer; Firestore + Cloud Storage; request logs dropped (no IPs)</td><td><span class="pill done">Live</span></td></tr><tr><td>Open-source repo</td><td><a href="https://github.com/straubventures/hive">github.com/straubventures/hive</a></td><td><span class="pill done">Public</span></td></tr><tr><td>Dataset upload (owner) and dataset suggestions (members)</td><td>Upload is cleaned, sharded and screened, then approved with a public notice. Suggestions are a link only, from members who have helped, max 3 open each, then reviewed</td><td><span class="pill done">Built</span></td></tr>
+<tr><td>Economics: 1.25× spend price, 10% operations reserve, neutral scheduling, voting, donations to projects</td><td>Server</td><td><span class="pill done">Working locally</span></td></tr><tr><td>Post-quantum identities: ML-DSA-65 + Ed25519 hybrid, both must verify</td><td>App and browser, tested across both</td><td><span class="pill done">Done</span></td></tr><tr><td>Deploy: Cloud Run + Firebase Hosting</td><td>Project hive-volunteer; Firestore + Cloud Storage; request logs dropped (no IPs)</td><td><span class="pill done">Live</span></td></tr><tr><td>Open-source repo</td><td><a href="https://github.com/straubventures/hive">github.com/straubventures/hive</a></td><td><span class="pill done">Public</span></td></tr><tr><td>Dataset upload (owner) and dataset suggestions (members)</td><td>Upload is cleaned, sharded and screened, then approved with a public notice. Suggestions are a link only, from members who have helped, max 3 open each, then reviewed</td><td><span class="pill done">Built</span></td></tr>
 <tr><td>End-to-end test: 3 workers train TinyStories GPT</td><td>Local + live</td><td><span class="pill next">Next</span></td></tr>
 </tbody></table>
 </div></section>

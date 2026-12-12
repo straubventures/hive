@@ -95,31 +95,41 @@ class Coordinator:
         self.s.put("jobs", job["id"], job)
 
     def pick_job(self, ram_mb, exclude=(), archs=None):
-        """Order: network operations work (verification, evaluation, screening) while it
-        uses under OPS_SHARE_CAP of live capacity; then models members paid for; then
-        Hive Commons models, where computers are split by vote share (recipes.commons_shares):
-        the model furthest below its share gets the next one. Nobody, including the owner,
-        gets priority for their own research. Otherwise finish the round closest to done."""
+        """Every project is treated the same; there are no special ones. Order:
+        1. network operations (verification, evaluation, screening), at most OPS_SHARE_CAP;
+        2. funded projects (credits from whoever proposed it, or donated by anyone) train
+           first, sharing computers by credits left, until those credits are spent;
+        3. everything else shares the remaining computers by votes (recipes.commons_shares).
+        Within a tier the project furthest below its share gets the next computer.
+        Nobody, including the owner, gets priority for their own research."""
         now = time.time()
+        running = [j for j in self.s.all("jobs") if j.get("status") == "running"]
         live = {j["id"]: sum(1 for l in self.st(j["id"]).leases.values() if l["round"] == j["round"] and l["expires"] > now)
-                for j in self.s.all("jobs") if j.get("status") == "running"}
+                for j in running}
         total = sum(live.values()) or 1
-        ops_live = sum(n for jid, n in live.items() if (self.s.get("jobs", jid) or {}).get("kind") == "ops")
+        ops_live = sum(live[j["id"]] for j in running if j.get("kind") == "ops")
         ops_ok = ops_live / total < recipes.OPS_SHARE_CAP or ops_live == 0
-        rank = {"ops": 2 if ops_ok else -1, "member": 1, "commons": 0}
-        shares = self.commons_shares()
-        commons_live = sum(live.get(i, 0) for i in shares) + 1  # counting the computer asking now
+        funded = {j["id"]: recipes.credits_left(j) for j in running if j.get("kind") != "ops" and recipes.credits_left(j) > 0}
+        ftot = sum(funded.values()) or 1
+        fshare = {k: v / ftot for k, v in funded.items()}
+        vshare = self.vote_shares()
+        flive = sum(live[k] for k in fshare) + 1  # counting the computer asking now
+        vlive = sum(live.get(k, 0) for k in vshare) + 1
         best = None
-        for j in self.s.all("jobs"):
-            if j.get("status") != "running" or j["id"] in exclude:
-                continue
-            if archs and j["recipe"]["arch"] not in archs:
+        for j in running:
+            if j["id"] in exclude or (archs and j["recipe"]["arch"] not in archs):
                 continue
             if recipes.memory_mb(j["recipe"]) > ram_mb:
                 continue
-            need = j["recipe"]["train"]["updates_per_round"] - self.st(j["id"]).count - live[j["id"]]
-            behind = shares.get(j["id"], 0) * commons_live - live[j["id"]] if j.get("kind") == "commons" else 0
-            score = (need > 0, rank.get(j.get("kind"), 0), round(behind, 6), j.get("votes", 0), -need if need > 0 else 0, -live[j["id"]])
+            jid = j["id"]
+            need = j["recipe"]["train"]["updates_per_round"] - self.st(jid).count - live[jid]
+            if j.get("kind") == "ops":
+                tier, behind = (3 if ops_ok else -1), 0
+            elif jid in fshare:
+                tier, behind = 2, fshare[jid] * flive - live[jid]
+            else:
+                tier, behind = 1, vshare.get(jid, 0) * vlive - live[jid]
+            score = (need > 0, tier, round(behind, 6), -need if need > 0 else 0, -live[jid])
             if best is None or score > best[0]:
                 best = (score, j)
         return best[1] if best else None
@@ -136,10 +146,11 @@ class Coordinator:
                 n += 1
         return n
 
-    def commons_shares(self):
-        """Target share of Commons computers for each running Commons model."""
+    def vote_shares(self):
+        """Share of the vote-shared computers for each running project without credits left."""
         return recipes.commons_shares({j["id"]: self.active_votes(j) for j in self.s.all("jobs")
-                                       if j.get("status") == "running" and j.get("kind") == "commons"})
+                                       if j.get("status") == "running" and j.get("kind") != "ops"
+                                       and recipes.credits_left(j) <= 0})
 
     def lease(self, job, pub):
         with self.lock:
@@ -224,7 +235,7 @@ class Coordinator:
             credits = recipes.task_credits(job["recipe"])
             if not self.ledger(pub, credits, "work", job["id"], dedup=f"work:{tid}"):
                 return False, "already credited", 0
-            job["escrow"] = round(job.get("escrow", 0) - credits, 3) if job.get("kind") == "member" else None
+            recipes.spend(job, credits)
             job["compute_flops"] = job.get("compute_flops", 0) + recipes.task_flops(job["recipe"])
             job["accepted"] = job.get("accepted", 0) + 1
             job.setdefault("contributors", {})
@@ -273,9 +284,6 @@ class Coordinator:
             torch.manual_seed(r)
             job["samples"] = (job.get("samples", []) + [{"round": r, "text": model.generate(b"Once upon a time", 160)}])[-6:]
         if r >= t["rounds"]:
-            job["status"] = "done"
-            job["finished"] = int(time.time())
-        if job.get("kind") == "member" and job.get("escrow", 0) <= 0 and job["status"] == "running":
             job["status"] = "done"
             job["finished"] = int(time.time())
         job.pop("partial", None)

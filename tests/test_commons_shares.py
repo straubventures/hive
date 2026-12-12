@@ -76,3 +76,46 @@ def test_pick_job_hands_out_computers_by_share():
     for k in jobs:
         got = len(states[k].leases) / 300
         assert abs(got - shares[k]) < 0.01, (k, got, shares[k])
+
+
+def test_funded_projects_go_first_then_votes():
+    import hive_core.recipes as R
+    from app.coordinator import Coordinator
+    recipe = {"arch": "mlp", "config": {}, "train": {"updates_per_round": 10_000}}
+    jobs = {"paid": {"id": "paid", "status": "running", "kind": "member", "round": 0, "votes": 0, "escrow": 3, "recipe": recipe},
+            "gift": {"id": "gift", "status": "running", "kind": "commons", "round": 0, "votes": 0, "funding": 1, "recipe": recipe},
+            "loved": {"id": "loved", "status": "running", "kind": "member", "round": 0, "votes": 9, "recipe": recipe},
+            "quiet": {"id": "quiet", "status": "running", "kind": "commons", "round": 0, "votes": 1, "recipe": recipe}}
+
+    class S:
+        def all(self, col): return list(jobs.values()) if col == "jobs" else []
+        def get(self, col, k): return jobs.get(k)
+
+    co = Coordinator.__new__(Coordinator); co.s = S()
+    states = {k: types.SimpleNamespace(leases={}, count=0) for k in jobs}
+    co.st = lambda jid: states[jid]
+    mem = R.memory_mb; R.memory_mb = lambda r: 1
+    try:
+        got = []
+        for n in range(8):
+            j = co.pick_job(10_000); got.append(j["id"])
+            states[j["id"]].leases[f"t{n}"] = {"round": 0, "expires": time.time() + 600}
+        assert set(got) == {"paid", "gift"}  # while credits last, funded projects take every computer
+        assert got.count("paid") == 6 and got.count("gift") == 2  # split by credits left (3:1)
+        jobs["paid"]["escrow"] = 0; jobs["gift"]["funding"] = 0
+        for st in states.values(): st.leases.clear()
+        got = []
+        for n in range(40):
+            j = co.pick_job(10_000); got.append(j["id"])
+            states[j["id"]].leases[f"u{n}"] = {"round": 0, "expires": time.time() + 600}
+        # out of credits, all four share by votes (soft cap: 4 projects)
+        assert got.count("loved") > got.count("quiet") > got.count("paid")
+    finally:
+        R.memory_mb = mem
+
+
+def test_spend_uses_donations_first():
+    from hive_core.recipes import spend, credits_left
+    j = {"escrow": 5, "funding": 2}
+    spend(j, 4)  # 4 credits of work cost 5 at 1.25 each
+    assert j["funding"] == 0 and j["escrow"] == 2 and credits_left(j) == 2

@@ -37,8 +37,27 @@ COMMONS_CAP_MIN_MODELS = 4
 # Votes cost real work, so one person can't wipe their browser and vote again:
 # a key can vote after VOTE_AFTER_WORK credits of accepted work, and its votes
 # count only while it has helped within VOTE_ACTIVE_DAYS.
-VOTE_AFTER_WORK = 60.0
+VOTE_AFTER_WORK = 500.0
 VOTE_ACTIVE_DAYS = 30
+
+
+def credits_left(job: dict) -> float:
+    """Credits a project still has: donations plus what its proposer put in. While it
+    has any, it trains ahead of projects that share computers by votes."""
+    return round(max(0.0, job.get("funding") or 0) + max(0.0, job.get("escrow") or 0), 3)
+
+
+def spend(job: dict, credits: float):
+    """One accepted piece of work worth `credits` to the worker costs the project
+    credits * SPEND_MULTIPLIER (1.25), the same rate for everyone. Donations are used
+    first, then the proposer's own credits."""
+    credits = round(credits * SPEND_MULTIPLIER, 3)
+    f = max(0.0, job.get("funding") or 0)
+    use = min(f, credits)
+    job["funding"] = round(f - use, 3)
+    if credits - use > 0 and (job.get("escrow") or 0) > 0:
+        job["escrow"] = round(max(0.0, job["escrow"] - (credits - use)), 3)
+    job["spent"] = round((job.get("spent") or 0) + credits, 3)
 
 
 def soft_cap(p: float, start=None, ceiling=None) -> float:

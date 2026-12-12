@@ -99,23 +99,23 @@ footer{font-size:14px}
   <div class="wrap grid g2">
     <div>
       <h2>Where the computers go</h2>
-      <p>Every piece of work a volunteer's computer does goes to one of three places, in this order.</p>
+      <p>There are only two kinds of computer time: <strong>running Hive</strong> and <strong>projects</strong>. Every project is equal. There are no special ones, and nobody gets priority for their own research, including the people who run Hive.</p>
       <div class="split" aria-hidden="true">
         <div style="width:10%;background:#16130f;color:#efe9df">≤10%</div>
-        <div style="width:45%;background:#ffc21a;color:#16130f">Members' models</div>
-        <div style="width:45%;background:var(--hsoft)">Hive Commons</div>
+        <div style="width:40%;background:#ffc21a;color:#16130f">Projects with credits</div>
+        <div style="width:50%;background:var(--hsoft)">Shared by votes</div>
       </div>
       <p class="small mute">Example split. The real one changes with demand.</p>
       <ol class="vs">
-        <li><strong>Network upkeep, up to 10%:</strong> checking other people's work, testing finished models, screening datasets. Only while there is some.</li>
-        <li><strong>Models members paid for</strong> with credits they earned. Earn 1 credit per unit of work, spend 1.25 (the extra pays for checking and the Commons).</li>
-        <li><strong>Hive Commons models</strong>, picked by member vote, get everything left over. Nobody gets priority for their own research, including the people who run Hive.</li>
+        <li><strong>Running Hive, up to 10%:</strong> checking work, testing finished models, screening datasets. When there's none, it goes to projects.</li>
+        <li><strong>Projects with credits go first.</strong> A project gets credits two ways: whoever proposed it puts some in, and anyone can donate. Projects with credits split the computers by credits left, until they run out. Training costs 1.25 credits per unit, the same for everyone.</li>
+        <li><strong>Everything else is shared by votes.</strong> When a project has no credits left, it keeps training on votes.</li>
       </ol>
-      <p><strong>Votes cost real work.</strong> A member can vote once their computer has earned 60 credits by helping, and their votes count only while they've helped in the last 30 days. Wiping your browser and starting over doesn't give you more votes; it just starts you at zero.</p>
+      <p><strong>Who can vote:</strong> anyone whose computer has earned 500 credits by helping (about a week of a laptop helping part-time) and has helped in the last 30 days. Getting there takes real work, so making fake identities to vote is pointless.</p>
     </div>
     <div class="card">
       <h3>Try it: how votes become computers</h3>
-      <p class="small mute">Commons computers are split by each model's share of the votes. Once there are 4 or more models, a soft cap applies: past 25%, more votes still mean more computers but less and less, never reaching 60%, so the others always keep a part.</p>
+      <p class="small mute">Projects without credits split the computers by their share of the votes. Once there are 4 or more, a soft cap applies: past 25%, more votes still mean more computers but less and less, never reaching 60%, so the others always keep a part.</p>
       <div class="btns" role="group" aria-label="Examples">
         <button type="button" data-p="one">One model</button>
         <button type="button" data-p="race" aria-pressed="true">Close race</button>
@@ -323,7 +323,7 @@ function update() {
     document.getElementById("vn" + i).textContent = m[1];
   });
   note.textContent = models.length < CAP_MIN
-    ? (models.length === 1 ? "With only one Commons model, it gets all the Commons computers." : "With fewer than 4 models there's no cap: shares follow votes exactly.")
+    ? (models.length === 1 ? "With only one project, it gets all the vote-shared computers." : "With fewer than 4 projects there's no cap: shares follow votes exactly.")
     : capped ? `${capped === 1 ? "One model is" : capped + " models are"} past 25% (orange): more votes still add computers, but less and less, and never past 60%. What's freed goes to the others by their votes.` : "No model is over 25%, so shares follow votes exactly.";
 }
 sim.addEventListener("input", (e) => { const i = e.target.dataset.i; if (i == null) return; models[i][1] = +e.target.value; update(); });

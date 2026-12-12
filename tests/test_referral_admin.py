@@ -89,8 +89,8 @@ def test_votes_cost_real_work():
     pf = signing.key_id(fresh.bundle)
     main.ledger(pf, 1.0, "work", "j", dedup=f"work:v1-{pf}")
     r = post(fresh, "/api/vote", {"job": "vote-job"})
-    assert r.status_code == 403 and "60" in r.json()["detail"]  # one piece of work isn't enough
-    for i in range(60):
+    assert r.status_code == 403 and "500" in r.json()["detail"]  # one piece of work isn't enough
+    for i in range(500):
         main.ledger(pf, 1.0, "work", "j", dedup=f"work:v{i + 2}-{pf}")
     r = post(fresh, "/api/vote", {"job": "vote-job", "k": 2})
     assert r.status_code == 200 and r.json() == {"votes": 1, "voted": True}

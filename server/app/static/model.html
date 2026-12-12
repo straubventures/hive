@@ -86,10 +86,10 @@
         <div><dt>Compute used</dt><dd>${H.pflops(j.compute_flops)} PFLOPs</dd></div>
         <div><dt>Updates accepted</dt><dd>${H.num(j.accepted || 0)}</dd></div>
         <div><dt>Validation loss</dt><dd>${H.loss(j.val_loss)}</dd></div>
-        <div><dt>Budget</dt><dd>${H.credits(j.cost)} cr</dd></div>
+        <div><dt>Credits put in</dt><dd>${H.credits(j.cost)} cr</dd></div>
         <div><dt>Credits donated</dt><dd>${H.credits(j.donated || 0)}</dd></div>
       </dl>
-      ${j.kind === "commons" ? `<p class="note"><strong>${H.votes(j.votes)}</strong> from members. Hive Commons models are chosen by member vote, one vote per member whose computer has earned 60 credits by helping (and helped in the last 30 days, so wiping your browser doesn't give you extra votes), and leftover capacity is split by votes (with four or more, a model past a quarter keeps gaining more slowly and never reaches 60%).${j.share != null ? ` This one gets about <strong>${Math.round(j.share * 100)}%</strong> of Commons computers right now.` : ""} Vote from the <a href="/contribute.html">tab page</a> or the app.</p>` : ""}
+      ${j.kind !== "ops" ? `<p class="note">${j.credits_left > 0 ? `<strong>${H.credits(j.credits_left)} credits left</strong>, so it trains ahead of the vote-shared projects until they're used.` : `No credits left, so it shares computers by votes: <strong>${H.votes(j.votes)}</strong>${j.share != null ? `, about <strong>${Math.round(j.share * 100)}%</strong> of the vote-shared computers right now` : ""}.`} Anyone can donate credits or vote (after 500 credits of work) from the <a href="/contribute.html">tab page</a> or the app. <a href="/learn.html#split">How computers are shared</a></p>` : ""}
       ${j.kind === "ops" ? '<p class="note">This is network operations work (verification, evaluating finished models, dataset screening). It may use up to 10% of capacity, only while such work exists.</p>' : ""}
       <div>${H.bar(j)}</div>
     </div>

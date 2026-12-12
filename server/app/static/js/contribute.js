@@ -207,8 +207,8 @@
   };
   let catalog = null;
   async function setupVotes(jobs) {
-    const cs = jobs.filter(j => j.kind === 'commons' && ['running', 'review', 'paused'].includes(j.status));
-    $('#vote-list').innerHTML = cs.length ? cs.map(j => `<li><span><a href="/model.html?id=${encodeURIComponent(j.id)}">${esc(j.title)}</a><br><span class="small mute"><span data-votes="${esc(j.id)}">${j.votes || 0}</span> votes${j.share != null ? ` · gets ${Math.round(j.share * 100)}% of Commons computers` : ""}</span></span><button class="btn btn-small" type="button" data-vote="${esc(j.id)}">Vote</button></li>`).join('') : '<li class="mute">No Commons models right now.</li>';
+    const cs = jobs.filter(j => j.kind !== 'ops' && ['running', 'review', 'paused'].includes(j.status));
+    $('#vote-list').innerHTML = cs.length ? cs.map(j => `<li><span><a href="/model.html?id=${encodeURIComponent(j.id)}">${esc(j.title)}</a><br><span class="small mute">${j.credits_left > 0 ? `${fmt(j.credits_left)} credits left · trains first` : `<span data-votes="${esc(j.id)}">${j.votes || 0}</span> votes${j.share != null ? ` · ${Math.round(j.share * 100)}% of vote-shared computers` : ""}`}</span></span><button class="btn btn-small" type="button" data-vote="${esc(j.id)}">Vote</button></li>`).join('') : '<li class="mute">No projects right now.</li>';
     const vote = async (id, msgEl) => {
       try {
         const r = await HiveID.signedFetch('/api/vote', { job: id });
@@ -262,8 +262,7 @@
     catalog = await (await fetch('/api/catalog')).json();
     const jobs = await (await fetch('/api/jobs')).json();
     setupVotes(jobs);
-    $('#don-target').innerHTML = '<option value="commons">Hive Commons (the network picks)</option>' +
-      jobs.filter(j => j.status === 'running').map(j => `<option value="${esc(j.id)}">${esc(j.title)}</option>`).join('');
+    $('#don-target').innerHTML = jobs.filter(j => j.status === 'running' && j.kind !== 'ops').map(j => `<option value="${esc(j.id)}">${esc(j.title)}</option>`).join('');
     $('#own-preset').innerHTML = Object.entries(PRESETS).map(([k, p]) => `<option value="${k}">${esc(p.label)}</option>`).join('');
     const fillDatasets = () => {
       const kind = PRESETS[$('#own-preset').value].kind;
