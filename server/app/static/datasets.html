@@ -41,8 +41,20 @@
 <section class="band band-panel" aria-labelledby="req-h">
   <div class="wrap">
     <h2 id="req-h">Requested datasets</h2>
-    <p class="mute">Members can ask for a new dataset from the app or the tab page. Each request is screened automatically, then reviewed by a person. Approved datasets get a 7-day public notice before any model uses them. <a href="/rules.html">How review works</a></p>
+    <p class="mute">Members can suggest a new dataset with the form below. Each request is screened automatically, then reviewed by a person. Approved datasets get a 7-day public notice before any model uses them. <a href="/rules.html">How review works</a></p>
     <div id="requests"><p class="loading">Loading requests…</p></div>
+    <form class="card" id="sug" style="margin-top:24px;max-width:720px">
+      <h3>Suggest a dataset</h3>
+      <p class="small mute">Share a link to public data you think a model should learn from. You don't upload anything: if it's accepted, a reviewer fetches it, cleans it and screens every piece. Open to members whose computer has helped (up to 3 open suggestions each).</p>
+      <label for="sug-name">Name</label><input id="sug-name" required minlength="3" maxlength="120">
+      <label for="sug-kind">Kind</label><select id="sug-kind"><option value="text">Text</option><option value="image">Images with labels</option></select>
+      <label for="sug-url">Link to the source (https)</label><input id="sug-url" type="url" required placeholder="https://">
+      <label for="sug-license">License</label><input id="sug-license" required placeholder="e.g. Public domain, CC BY 4.0">
+      <label for="sug-desc">What it is, and why it's useful (public)</label><textarea id="sug-desc" required minlength="40" maxlength="1500"></textarea>
+      <p class="small mute">Not allowed: personal data, private messages, scraped profiles, faces of private people, medical or financial records, anything explicit, or anything you don't have the right to share. <a href="/rules.html">The rules</a></p>
+      <button class="btn btn-primary" type="submit">Send suggestion</button>
+      <p id="sug-msg" class="small" aria-live="polite"></p>
+    </form>
   </div>
 </section>
 </main>
@@ -59,6 +71,21 @@
   </div>
 </footer>
 <script src="/js/site.js"></script>
+<script src="/vendor/mldsa65.js"></script>
+<script src="/js/hive.js"></script>
+<script>
+document.getElementById("sug").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const m = document.getElementById("sug-msg"), v = (id) => document.getElementById(id).value.trim();
+  m.textContent = "Sending…";
+  try {
+    await HiveID.identity();
+    await HiveID.signedFetch("/api/propose/dataset", { name: v("sug-name"), kind: v("sug-kind"), source_url: v("sug-url"), license: v("sug-license"), description: v("sug-desc"), idem: crypto.randomUUID() });
+    m.textContent = "Thanks! It's in the list above, waiting for review."; e.target.reset();
+    setTimeout(() => location.reload(), 1500);
+  } catch (err) { m.textContent = err.message; }
+});
+</script>
 <script>
 (async () => {
   const H = Hive, esc = H.esc;

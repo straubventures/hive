@@ -13,22 +13,46 @@
     const ref = new URLSearchParams(location.search).get("ref");
     if (ref && /^[0-9a-f]{10}$/.test(ref) && !localStorage.getItem("hive_ref")) localStorage.setItem("hive_ref", ref);
   } catch (e) { /* storage blocked */ }
-  // Small badge on other Hive pages while a Hive tab is training.
-  if ("BroadcastChannel" in window && !/\/contribute\.html$/.test(location.pathname)) {
-    const ch = new BroadcastChannel("hive-train");
-    let el = null, timer = null;
+  // While a Hive tab is training, the nav's "Help in this tab" becomes "Your worker", and other
+  // pages show a small badge. (Browsers don't let one tab bring another to the front, so the
+  // link tells you which tab to switch to instead of opening a second worker.)
+  if ("BroadcastChannel" in window) {
+    const ch = new BroadcastChannel("hive-train"), here = /\/contribute\.html$/.test(location.pathname);
+    let el = null, timer = null, last = null;
+    const navs = () => document.querySelectorAll("a.btn-tab");
+    const setNav = (on) => navs().forEach((a) => {
+      if (!a.dataset.label) a.dataset.label = a.textContent;
+      a.textContent = on ? "\u25CF Your worker" : a.dataset.label;
+      a.title = on && !here ? "Your worker is training in another tab: switch to the tab named \u201c" + (last ? last.pct + "% \u00b7 earning \u00b7 Hive" : "Hive") + "\u201d" : "";
+    });
+    H.workerActive = () => !!last;
+    document.addEventListener("click", (e) => {
+      const a = e.target.closest("a.btn-tab");
+      if (!a || !last || here) return;
+      e.preventDefault();
+      alertBox("Your worker is training in another tab. Switch to the tab named \u201c" + last.pct + "% \u00b7 earning \u00b7 Hive\u201d to see it. Opening a second one would split the work.");
+    });
+    const alertBox = (text) => {
+      let b = document.getElementById("hive-tip");
+      if (!b) { b = document.createElement("div"); b.id = "hive-tip"; b.setAttribute("role", "status"); b.style.cssText = "position:fixed;left:50%;top:70px;transform:translateX(-50%);z-index:60;max-width:min(520px,92vw);padding:12px 16px;border-radius:10px;background:#16130c;color:#f6f0de;font:15px/1.4 system-ui,sans-serif;box-shadow:0 10px 30px rgba(0,0,0,.4)"; document.body.appendChild(b); }
+      b.textContent = text; clearTimeout(b._t); b._t = setTimeout(() => b.remove(), 7000);
+    };
     ch.onmessage = (e) => {
       const m = e.data || {};
+      if (m.ping) return;
+      if (m.state === "stopped") { last = null; setNav(false); if (el) { el.remove(); el = null; } return; }
+      if (m.state === "training") last = m;
+      setNav(true);
+      if (here) return;
       if (!el) {
-        el = document.createElement("a");
-        el.href = "/contribute.html"; el.target = "_blank"; el.setAttribute("aria-live", "polite");
-        el.style.cssText = "position:fixed;right:14px;bottom:14px;z-index:50;padding:9px 14px;border-radius:99px;background:#16130c;color:#ffd23f;font:600 14px/1.2 system-ui,sans-serif;text-decoration:none;box-shadow:0 6px 20px rgba(0,0,0,.35)";
+        el = document.createElement("div"); el.setAttribute("aria-live", "polite");
+        el.style.cssText = "position:fixed;right:14px;bottom:14px;z-index:50;padding:9px 14px;border-radius:99px;background:#16130c;color:#ffd23f;font:600 14px/1.2 system-ui,sans-serif;box-shadow:0 6px 20px rgba(0,0,0,.35)";
         document.body.appendChild(el);
       }
-      if (m.state === "stopped") { el.remove(); el = null; return; }
-      el.textContent = m.state === "paid" ? `Your Hive tab just earned +${(+m.credits).toFixed(2)} credits` : `Training in your Hive tab · ${m.pct}% · +${(+m.pending).toFixed(3)} credits`;
-      clearTimeout(timer); timer = setTimeout(() => { if (el) { el.remove(); el = null; } }, 120000); // hide if that tab goes quiet
+      el.textContent = m.state === "paid" ? `Your worker just earned +${(+m.credits).toFixed(2)} credits` : `Your worker: ${m.pct}% \u00b7 +${(+m.pending).toFixed(3)} credits so far`;
+      clearTimeout(timer); timer = setTimeout(() => { last = null; setNav(false); if (el) { el.remove(); el = null; } }, 120000);
     };
+    ch.postMessage({ ping: true }); // ask a running worker tab to announce itself
   }
   H.refCode = async (pub) => {
     const h = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode("ref:" + pub)));

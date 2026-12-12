@@ -170,6 +170,21 @@
     if (!owner) html += `<section class="q-section"><h2>Admin team</h2><div class="grid-2">${adminsCard}</div></section>`;
     if (owner) html += `<section class="q-section" id="owner"><h2>Owner settings</h2><div class="grid-2">
         ${adminsCard}
+        <div class="card" style="grid-column:1/-1"><h3>Add training data</h3>
+          <p class="small mute">Upload a plain-text file (books, articles, transcripts you have the right to share). It's cleaned to plain ASCII, split into 1 MB shards (the first 250 KB is held out for testing), and every shard is screened for explicit content and personal data. It then waits in <b>Datasets awaiting approval</b> below, where you approve it with a public notice period. Image data: use <code>tools/ingest.py</code>.</p>
+          <form id="ds-form">
+            <div class="grid-2">
+              <div class="field"><label for="ds-id">Short id</label><input id="ds-id" required pattern="[a-z0-9][a-z0-9-]{1,63}" placeholder="e.g. fairy-tales"></div>
+              <div class="field"><label for="ds-name">Name (public)</label><input id="ds-name" required minlength="3" maxlength="120"></div>
+              <div class="field"><label for="ds-license">License</label><input id="ds-license" required placeholder="e.g. Public domain (US), CC BY 4.0"></div>
+              <div class="field"><label for="ds-src">Source link</label><input id="ds-src" type="url" required placeholder="https://"></div>
+            </div>
+            <div class="field"><label for="ds-desc">Description (public)</label><textarea id="ds-desc" required minlength="30" maxlength="1200" style="min-height:64px"></textarea></div>
+            <div class="field"><label for="ds-file">Text file (.txt, up to 200 MB)</label><input id="ds-file" type="file" accept=".txt,text/plain" required></div>
+            <button class="btn btn-primary" type="submit">Upload and screen</button>
+            <div class="prog" style="height:8px;background:var(--soft);margin:10px 0"><i id="ds-bar" style="display:block;height:100%;width:0;background:var(--honey)"></i></div>
+            <div id="ds-msg" aria-live="polite"></div>
+          </form></div>
         <div class="card"><h3>Money donations</h3><p class="small mute">The "Support Hive" button on the credits page links here. Leave empty to hide it.</p>
           <form id="site"><div class="field"><label for="surl">Support link (https)</label><input id="surl" type="url" placeholder="https://ko-fi.com/…"></div><button class="btn btn-primary" type="submit">Save</button><div id="site-msg" aria-live="polite" style="margin-top:10px"></div></form></div>
       </div></section>`;
@@ -252,6 +267,28 @@
         $("#hide-tok").onclick = () => (out.innerHTML = "");
         loadAdmins();
       } catch (err) { out.innerHTML = `<p class="alert small" style="margin-top:10px">${esc(err.message)}</p>`; }
+    }
+    if (e.target.id === "ds-form") {
+      e.preventDefault();
+      const out = $("#ds-msg"), f = $("#ds-file").files[0], id = $("#ds-id").value.trim();
+      const say = (t, bad) => out.innerHTML = `<p class="${bad ? "alert" : "ok-msg"} small">${esc(t)}</p>`;
+      if (!f) return say("Choose a text file.", true);
+      if (f.size > 200 * 1048576) return say("That file is over 200 MB; split it first.", true);
+      const btn = e.target.querySelector("button"); btn.disabled = true;
+      try {
+        say("Reading and cleaning…");
+        const bytes = new TextEncoder().encode((await f.text()).normalize("NFKD").replace(/[^\x09\x0a\x0d\x20-\x7e]/g, "").replace(/\r\n/g, "\n"));
+        if (bytes.length < 1_000_000) throw new Error("After cleaning there's under 1 MB of text: too little to train on.");
+        const val = bytes.slice(0, 250_000), rest = bytes.slice(250_000), shards = [];
+        for (let i = 0; i < rest.length; i += 1_000_000) if (rest.length - i > 100_000) shards.push(rest.slice(i, i + 1_000_000));
+        await call("/api/admin/dataset", { json: { id, name: $("#ds-name").value, kind: "text", license: $("#ds-license").value, source_url: $("#ds-src").value, description: $("#ds-desc").value } });
+        const send = async (data, q) => { const r = await fetch(`/api/admin/dataset/${encodeURIComponent(id)}/shard${q}`, { method: "POST", headers: auth(), body: data }); if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.status); };
+        await send(val, "?val=1");
+        for (let i = 0; i < shards.length; i++) { await send(shards[i], ""); $("#ds-bar").style.width = (100 * (i + 1) / shards.length) + "%"; say(`Uploaded and screened ${i + 1} of ${shards.length} shards…`); }
+        say(`Done: ${shards.length} shards passed screening. Approve it below under Datasets awaiting approval.`);
+        setTimeout(load, 900);
+      } catch (err) { say(err.message, true); }
+      btn.disabled = false;
     }
     if (e.target.id === "site") {
       e.preventDefault();

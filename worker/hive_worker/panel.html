@@ -251,7 +251,7 @@ function render(st) {
 
 async function poll() {
   try { render(await api("/api/state")); } catch (e) { $("#st-detail").textContent = "lost contact with the worker: is it still running?"; }
-  setTimeout(poll, 2000);
+  setTimeout(poll, document.hidden ? 5000 : 1000);
 }
 
 async function setupServerBits() {

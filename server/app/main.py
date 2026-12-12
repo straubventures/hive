@@ -513,6 +513,14 @@ async def propose_dataset(req: Request):
     rec = {k: clean(o.get(k), 1500 if k == "description" else 300) for k in ["name", "source_url", "license", "description", "kind"]}
     if rec["kind"] not in ("text", "image") or len(rec["name"]) < 3 or not rec["source_url"].startswith("https://"):
         raise HTTPException(400, "need a name, kind (text/image) and an https source link")
+    if len(rec["license"]) < 2 or len(rec["description"]) < 40:
+        raise HTTPException(400, "add the license and a description of at least 40 characters")
+    w = store.get("workers", pub) or {}
+    if not w.get("accepted"):
+        raise HTTPException(403, "suggestions open once your computer has done one accepted piece of work")
+    fp = fingerprint(pub)
+    if sum(1 for r in store.all("requests") if r.get("proposer") == fp and r.get("status") == "review") >= 3:
+        raise HTTPException(429, "you have 3 suggestions waiting for review already")
     scr = screen.screen_text(*rec.values())
     rid = f"req-{secrets.token_hex(4)}"
     rec.update(id=rid, status="blocked" if scr["blocked"] else "review", screen=scr, created=now(),
@@ -693,8 +701,18 @@ async def review(req: Request, authorization: str | None = Header(None)):
 async def admin_dataset(req: Request, authorization: str | None = Header(None)):
     admin(authorization, owner_only=True)
     o = await req.json()
-    d = store.get("datasets", o["id"]) or {"shards": [], "created": now()}
-    d.update({k: o[k] for k in ["id", "name", "kind", "description", "source_url", "license"] if k in o})
+    did = str(o.get("id", ""))
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,63}", did):
+        raise HTTPException(400, "dataset id: 2–64 lowercase letters, digits and dashes")
+    if o.get("kind") not in ("text", "image"):
+        raise HTTPException(400, "kind must be text or image")
+    for k, n in (("name", 3), ("license", 2), ("source_url", 8), ("description", 30)):
+        if len(clean(o.get(k), 1200)) < n:
+            raise HTTPException(400, f"{k.replace('_', ' ')} is required (it's shown publicly)")
+    d = store.get("datasets", did) or {"shards": [], "created": now()}
+    if d.get("status") not in (None, "review"):
+        raise HTTPException(409, "this dataset was already approved or rejected; upload new data under a new id so it gets its own review")
+    d.update({k: clean(o[k], 1200) if k != "id" else o[k] for k in ["id", "name", "kind", "description", "source_url", "license"] if k in o})
     d.setdefault("status", "review")
     d["size"] = sum(s["size"] for s in d["shards"])
     store.put("datasets", d["id"], d)
@@ -707,7 +725,19 @@ async def admin_shard(did: str, req: Request, val: int = 0, authorization: str |
     d = store.get("datasets", did)
     if not d:
         raise HTTPException(404)
+    if d.get("status") != "review":
+        raise HTTPException(409, "only datasets still in review can get new shards")
     raw = await req.body()
+    if not 10_000 <= len(raw) <= 8_000_000:
+        raise HTTPException(400, "each shard must be between 10 KB and 8 MB")
+    if d["kind"] == "image":
+        try:
+            from safetensors.numpy import load as np_load
+            t = np_load(raw)
+            x, y = t["x"], t["y"]
+            assert set(t) == {"x", "y"} and x.dtype.name == "uint8" and x.ndim == 4 and y.ndim == 1 and len(x) == len(y)
+        except Exception:
+            raise HTTPException(400, "image shards must be safetensors with x (uint8, N×C×H×W) and y (labels) only")
     scr = screen.screen_shard(raw) if d["kind"] == "text" else {"ok": True}
     if not scr["ok"]:
         raise HTTPException(400, f"shard failed screening: {scr}")

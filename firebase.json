@@ -1,0 +1,7 @@
+{
+  "hosting": {
+    "site": "thehivenet",
+    "public": "docs/hosting-empty",
+    "rewrites": [{ "source": "**", "run": { "serviceId": "hive", "region": "us-central1" } }]
+  }
+}

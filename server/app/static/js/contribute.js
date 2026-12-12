@@ -62,6 +62,14 @@
   // tab (leaving this page would stop the trainer), and other pages show a small status badge.
   const chan = ('BroadcastChannel' in self) ? new BroadcastChannel('hive-train') : null;
   const announce = (o) => { try { chan && chan.postMessage(o); } catch (e) { } };
+  let lastAnnounce = null;
+  if (chan) chan.onmessage = (e) => {
+    const m = e.data || {};
+    if (m.ping && running && lastAnnounce) announce(lastAnnounce);
+    if (!running && m.state === 'training') { // another tab is already the worker
+      $('#tab-detail').textContent = 'Your worker is already training in another tab. Starting here too would split the work.';
+    }
+  };
   document.addEventListener('click', (e) => {
     if (!running || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey) return;
     const a = e.target.closest('a[href]');
@@ -75,7 +83,7 @@
   window.addEventListener('beforeunload', (e) => { if (running) { e.preventDefault(); e.returnValue = ''; } }); // browser shows its own "Leave site?" warning
 
   function showEarning(task, f, loss) {
-    announce({ state: 'training', title: task.title, pct: Math.round(f * 100), pending: task.credits * f });
+    announce(lastAnnounce = { state: 'training', title: task.title, pct: Math.round(f * 100), pending: task.credits * f });
     $('#tab-earn').hidden = false;
     $('#tab-pending').textContent = '+' + (task.credits * f).toFixed(3);
     $('#tab-pay').textContent = `of ${fmt(task.credits, 2)} for this piece · paid as soon as the server checks it`;

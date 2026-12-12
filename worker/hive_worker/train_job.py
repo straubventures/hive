@@ -41,7 +41,7 @@ def main(d: Path):
     shard = data.open_shard(t["data_kind"], (d / "shard.bin").read_bytes(), r)
     gen = torch.Generator().manual_seed(int(t["seed"]))
     opt = torch.optim.AdamW(m.parameters(), lr=tr["lr"], weight_decay=0.01, betas=(0.9, 0.95))
-    t0, losses = time.time(), []
+    t0, losses, last_write = time.time(), [], 0.0
     n = tr["local_steps"]
     for step in range(n):
         warm = min(1.0, (step + 1) / max(1, n // 10))
@@ -53,7 +53,8 @@ def main(d: Path):
         torch.nn.utils.clip_grad_norm_(m.parameters(), 1.0)
         opt.step()
         losses.append(loss.item())
-        if step % 5 == 0 or step == n - 1:
+        if time.time() - last_write > 0.5 or step == n - 1:  # cheap: the panel shows near-live progress
+            last_write = time.time()
             (d / "progress.json").write_text(json.dumps({"step": step + 1, "of": n, "loss": round(losses[-1], 4),
                                                          "elapsed": round(time.time() - t0, 1), "device": dev}))
     m.cpu()
