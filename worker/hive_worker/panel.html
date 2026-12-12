@@ -1,0 +1,337 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hive · control panel</title>
+<style>
+:root{color-scheme:dark;--bg:#14110b;--card:#1d1a12;--ink:#f6f0de;--mute:#a59d88;--soft:#3a3324;--honey:#ffc928;--acc:#ff6b4a;--ok:#7bd88f}
+*{box-sizing:border-box;min-width:0}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+header{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;padding:14px 20px;background:var(--honey);color:#1a1405}
+header b{font-size:22px;letter-spacing:-.01em}header span{font-weight:600}
+main{max-width:1180px;margin:0 auto;padding:18px 16px 60px;display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr))}
+section{background:var(--card);border:1px solid var(--soft);border-radius:12px;padding:18px}
+section.wide{grid-column:1/-1}
+h2{margin:0 0 10px;font-size:20px}h3{margin:16px 0 6px;font-size:16px}
+.mute{color:var(--mute)}.small{font-size:13.5px}
+.state{display:flex;align-items:center;gap:12px}.state b{font-size:30px;line-height:1.05;text-transform:capitalize}
+.dot{width:14px;height:14px;border-radius:50%;background:var(--mute);flex:none}
+body[data-state=training] .dot{background:var(--honey);animation:pulse 1.4s ease-out infinite}
+body[data-state=error] .dot{background:var(--acc)}
+@keyframes pulse{0%{box-shadow:0 0 0 0 rgba(255,201,40,.6)}100%{box-shadow:0 0 0 12px transparent}}
+@media (prefers-reduced-motion:reduce){body[data-state=training] .dot{animation:none}}
+.bar{height:10px;background:var(--soft);margin:12px 0 6px;border-radius:5px;overflow:hidden}.bar i{display:block;height:100%;width:0;background:var(--honey);transition:width .5s}
+.bar.thin{height:6px}.bar.thin i{background:var(--mute)}
+.nums{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:14px 0}
+.nums b{display:block;font-size:24px;font-variant-numeric:tabular-nums}.nums span{font-size:13px;color:var(--mute)}
+.earn{display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;align-items:center}
+.earn b{font-size:24px;color:var(--honey);font-variant-numeric:tabular-nums}
+canvas{display:block;width:160px;height:40px}
+button,.btn{font:inherit;font-weight:600;min-height:44px;padding:8px 16px;border-radius:9px;border:1.5px solid var(--ink);background:transparent;color:var(--ink);cursor:pointer;text-decoration:none;display:inline-flex;align-items:center}
+button.primary{background:var(--honey);border-color:var(--honey);color:#1a1405}
+button.danger{border-color:var(--acc);color:var(--acc)}
+button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,a:focus-visible{outline:3px solid var(--honey);outline-offset:2px}
+button:disabled{opacity:.5;cursor:default}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+label{display:block;font-weight:600;margin:12px 0 4px}
+input,select,textarea{font:inherit;font-size:16px;width:100%;padding:9px 10px;border-radius:8px;border:1px solid var(--soft);background:#100d08;color:var(--ink)}
+input[type=range]{padding:0;accent-color:var(--honey)}input[type=checkbox],input[type=radio]{width:auto;accent-color:var(--honey)}
+.chk{display:flex;gap:8px;align-items:center;font-weight:500;margin:8px 0}
+.rec{font-size:13px;color:var(--mute)}.rec button{min-height:32px;padding:3px 10px;font-size:13px}
+.pick{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px;margin:8px 0}
+.opt{border:1px solid var(--soft);border-radius:10px;padding:10px}.opt.on{border-color:var(--honey)}
+ul.list{list-style:none;padding:0;margin:0}ul.list li{display:flex;justify-content:space-between;gap:10px;align-items:center;padding:8px 0;border-bottom:1px solid var(--soft)}
+#log{list-style:none;padding:0;margin:8px 0 0;max-height:220px;overflow:auto;font-size:13.5px}#log li{padding:3px 0;color:var(--mute)}
+code{overflow-wrap:anywhere;font-size:13px}
+.msg{min-height:1.2em;font-size:14px;margin-top:8px}.ok{color:var(--ok)}.bad{color:var(--acc)}
+.keybox{background:#100d08;border:1px dashed var(--soft);padding:10px;border-radius:8px;margin-top:8px}
+a{color:var(--honey)}
+</style>
+</head>
+<body data-state="starting">
+<header><b>Hive</b><span id="h-fp">…</span><span><span id="h-bal">…</span> credits</span></header>
+<main>
+  <section>
+    <div class="state"><span class="dot"></span><b id="st-state">starting</b></div>
+    <p id="st-detail" class="mute">getting ready</p>
+    <p id="st-task" class="small"></p>
+    <div class="bar"><i id="st-bar"></i></div>
+    <p id="st-prog" class="small mute"></p>
+    <div class="earn" id="st-earn" hidden>
+      <div><b id="st-pending">+0.000</b> <span class="small">credits earned so far on this piece</span><br><span class="small mute">paid as soon as the server checks it</span></div>
+      <figure style="margin:0;text-align:right"><canvas id="spark" width="160" height="40" aria-label="How wrong the model is; going down means it is learning"></canvas><figcaption class="small mute"><span id="st-err">How wrong the model's guesses are</span><br>going down = it's learning from the training</figcaption></figure>
+    </div>
+    <div id="use" hidden>
+      <div class="bar thin"><i id="use-bar"></i></div>
+      <p class="small mute" id="use-text"></p>
+    </div>
+    <div class="row" style="margin-top:12px"><button id="toggle" class="primary" type="button">Start helping</button></div>
+    <div class="nums">
+      <div><b id="n-bal">0</b><span>credits</span></div>
+      <div><b id="n-done">0</b><span>pieces of work</span></div>
+      <div><b id="n-earned">0.00</b><span>earned this session</span></div>
+    </div>
+    <ul id="log" aria-live="polite"></ul>
+  </section>
+
+  <section>
+    <h2>How much to share</h2>
+    <p class="small mute">We start gently, below what's recommended. Raise it whenever you like; Hive pauses the moment you need your computer.</p>
+    <div id="sliders"></div>
+    <div id="gpu-row" hidden><label class="chk"><input type="checkbox" id="s-gpu"> Use the graphics chip <span class="rec">(recommended on this computer; much faster)</span></label></div>
+    <h3>When</h3>
+    <label class="chk"><input type="radio" name="sched" value="idle"> When I'm not using the computer</label>
+    <label class="chk"><input type="radio" name="sched" value="hours"> Only between <input id="h1" type="number" min="0" max="23" style="width:76px"> and <input id="h2" type="number" min="0" max="23" style="width:76px"> o'clock</label>
+    <label class="chk"><input type="radio" name="sched" value="always"> Any time</label>
+    <label class="chk"><input type="checkbox" id="s-bat"> Pause on battery</label>
+    <label class="chk"><input type="checkbox" id="s-hot"> Pause when the computer runs hot</label>
+    <div class="row" style="margin-top:12px"><button id="save" class="primary" type="button">Save</button><button id="detect" type="button">Detect again</button></div>
+    <p class="msg" id="save-msg" aria-live="polite"></p>
+  </section>
+
+  <section>
+    <h2>Vote for a Hive Commons model</h2>
+    <p class="small mute">One vote per member whose computer has helped. Most votes train first.</p>
+    <ul class="list" id="votes"><li class="mute">Loading…</li></ul>
+    <p class="msg" id="vote-msg"></p>
+    <h2 style="margin-top:22px">Invite friends, both get 100 credits</h2>
+    <p class="small mute">When someone you invite has helped for about an hour, you each get 100 credits for training your own model. The link carries no name, just a code.</p>
+    <div class="row"><input id="inv-link" readonly aria-label="Your invite link" style="flex:1"><button id="inv-copy" type="button">Copy</button></div>
+    <p class="small mute" id="inv-count"></p>
+  </section>
+
+  <section>
+    <h2>Donate</h2>
+    <div class="pick">
+      <div class="opt on"><b>Credits you earned</b><div class="small mute">Your computer's work goes to a model you choose.</div></div>
+      <div class="opt" id="money"><b>Money</b><div class="small mute" id="money-text">Coming soon. Helps pay for the server; Hive never sees your payment details.</div></div>
+    </div>
+    <label for="don-target">To</label><select id="don-target"></select>
+    <label for="don-amount">Credits</label><input id="don-amount" type="number" min="0.1" step="0.1" value="5">
+    <div class="row" style="margin-top:10px"><button id="donate" type="button">Donate credits</button></div>
+    <p class="small mute">Your 50-credit starting bonus can only fund your own model.</p>
+    <p class="msg" id="don-msg" aria-live="polite"></p>
+  </section>
+
+  <section>
+    <h2>Train your own model</h2>
+    <label for="own-preset">Kind of model</label><select id="own-preset"></select>
+    <label for="own-dataset">Approved dataset</label><select id="own-dataset"></select>
+    <label for="own-title">Title</label><input id="own-title" maxlength="80">
+    <label for="own-purpose">Research purpose (public)</label><textarea id="own-purpose" minlength="40" maxlength="1200" rows="3" placeholder="What you want to learn from training it."></textarea>
+    <p class="small"><b id="own-cost"></b></p>
+    <div class="row"><button id="propose" class="primary" type="button">Send for review</button></div>
+    <p class="msg" id="own-msg" aria-live="polite"></p>
+  </section>
+
+  <section>
+    <h2>Your anonymous identity</h2>
+    <p class="small">Member <b id="id-fp"></b>. Post-quantum keys (ML-DSA-65 + Ed25519) kept only in <code>~/.hive</code> on this computer.</p>
+    <details class="small"><summary>Member id</summary><code id="id-pub"></code></details>
+    <h3>Back up</h3>
+    <p class="small mute">Your credits belong to this key. Save it somewhere private (a password manager) to move it to another computer.</p>
+    <div class="row"><button id="backup" type="button">Show my key</button></div>
+    <div id="keybox" class="keybox" hidden><code id="key"></code><div class="row" style="margin-top:8px"><button id="key-copy" type="button">Copy</button><button id="key-hide" type="button">Hide</button></div></div>
+    <h3>Restore</h3>
+    <div class="row"><input id="restore-key" placeholder="Paste a saved key" aria-label="Saved key" style="flex:1"><button id="restore" type="button">Restore</button></div>
+    <h3>Forget me</h3>
+    <p class="small mute">Deletes what the server stores for this key. Ledger lines stay, already anonymous.</p>
+    <div class="row"><button id="forget" class="danger" type="button">Forget me</button></div>
+    <p class="msg" id="id-msg" aria-live="polite"></p>
+  </section>
+</main>
+<script>
+{
+const TOKEN = "__TOKEN__", SERVER = "__SERVER__";
+const $ = (s) => document.querySelector(s);
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const fmt = (n, d = 1) => Number(n || 0).toFixed(d);
+const api = async (path, body) => {
+  const r = await fetch(path, body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json", "X-Panel-Token": TOKEN }, body: JSON.stringify(body) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || j.detail || r.status);
+  return j;
+};
+const msg = (el, text, cls = "") => { el.className = "msg " + cls; el.textContent = text; };
+const SLIDERS = [["cores", "Processor cores", 1, ""], ["ram_gb", "Memory", 0.5, " GB"], ["disk_gb", "Disk space for downloads", 1, " GB"], ["bandwidth_gb", "Internet use per day", 0.5, " GB"]];
+let det = null, loaded = false, session = { done: 0, earned: 0, lastKey: null }, loss = [], lastTask = null;
+
+function renderSliders(s) {
+  $("#sliders").innerHTML = SLIDERS.map(([k, label, step, unit]) => {
+    const [lo, hi] = det.limits[k] || [0, 1], rec = det.recommend[k];
+    return `<label for="s-${k}">${label}: <span id="v-${k}">${s[k]}${unit}</span></label>
+      <input type="range" id="s-${k}" min="${lo}" max="${hi}" step="${step}" value="${s[k]}" list="m-${k}"><datalist id="m-${k}"><option value="${rec}" label="Recommended"></option></datalist>
+      <div class="rec">Recommended: ${rec}${unit} <button type="button" data-rec="${k}">Use recommended</button></div>`;
+  }).join("");
+  SLIDERS.forEach(([k, , , unit]) => { $("#s-" + k).oninput = (e) => $("#v-" + k).textContent = e.target.value + unit; });
+  $("#sliders").onclick = (e) => { const b = e.target.closest("[data-rec]"); if (!b) return; const k = b.dataset.rec, el = $("#s-" + k); el.value = det.recommend[k]; el.oninput({ target: el }); };
+}
+
+function fillOffer(st) {
+  det = st.detect;
+  const s = { ...st.settings };
+  if (!s.configured) Object.assign(s, det.start); // gentle start, below recommended
+  renderSliders(s);
+  $("#gpu-row").hidden = !det.found.gpu.kind;
+  $("#s-gpu").checked = !!s.gpu;
+  document.querySelectorAll("[name=sched]").forEach((r) => r.checked = r.value === s.schedule);
+  $("#h1").value = s.hours[0]; $("#h2").value = s.hours[1];
+  $("#s-bat").checked = s.pause_on_battery; $("#s-hot").checked = s.pause_when_hot;
+}
+
+function offer() {
+  const o = {};
+  SLIDERS.forEach(([k]) => o[k] = Number($("#s-" + k).value));
+  o.gpu = $("#s-gpu").checked;
+  o.schedule = (document.querySelector("[name=sched]:checked") || {}).value || "idle";
+  o.hours = [Number($("#h1").value), Number($("#h2").value)];
+  o.pause_on_battery = $("#s-bat").checked; o.pause_when_hot = $("#s-hot").checked;
+  return o;
+}
+
+function spark() {
+  const c = $("#spark"), g = c.getContext("2d"), w = c.width, h = c.height;
+  g.clearRect(0, 0, w, h);
+  if (loss.length < 2) return;
+  $("#st-err").textContent = `Model's error: ${loss[0].toFixed(2)} → ${loss[loss.length - 1].toFixed(2)}`;
+  const lo = Math.min(...loss), hi = Math.max(...loss), span = hi - lo || 1;
+  g.strokeStyle = "#ffc928"; g.lineWidth = 2; g.beginPath();
+  loss.forEach((v, i) => { const x = i / (loss.length - 1) * (w - 2) + 1, y = 2 + (hi - v) / span * (h - 4); i ? g.lineTo(x, y) : g.moveTo(x, y); });
+  g.stroke();
+}
+
+function render(st) {
+  const s = st.status, on = st.settings.enabled;
+  document.body.dataset.state = s.state;
+  $("#st-state").textContent = on ? s.state : "stopped";
+  const HINT = { "on battery": "on battery · it resumes when you plug in (change under When)", "computer is warm": "the computer is warm · it resumes when it cools down", "you're using the computer": "you're using the computer · it starts after 2 minutes idle" };
+  $("#st-detail").textContent = on ? (HINT[s.detail] || s.detail || "") : "press Start to help";
+  $("#h-fp").textContent = s.fp; $("#id-fp").textContent = s.fp; $("#id-pub").textContent = st.pub;
+  if (s.balance != null) { $("#h-bal").textContent = fmt(s.balance); $("#n-bal").textContent = fmt(s.balance); }
+  $("#toggle").textContent = on ? "Stop" : "Start helping";
+  $("#toggle").className = on ? "" : "primary";
+  const t = s.task, p = s.progress;
+  $("#st-task").innerHTML = t ? `<a href="${esc(SERVER)}/model.html?id=${encodeURIComponent(t.job_id)}" target="_blank" rel="noopener">${esc(t.title)}</a> · round ${esc(t.round)} · worth ${fmt(t.credits, 2)} credits` : "";
+  const key = t ? t.job_id + ":" + t.round + ":" + t.title : null;
+  if (key !== lastTask) { loss = []; lastTask = key; }
+  if (p && t && s.state !== "uploading") {
+    const f = p.step / p.of;
+    $("#st-bar").style.width = 100 * f + "%";
+    $("#st-prog").textContent = `step ${p.step} of ${p.of} · ${Math.round(p.elapsed)}s` + (f < 1 && f > 0 ? ` · about ${Math.max(1, Math.round(p.elapsed / f - p.elapsed))}s to go` : "") + (p.device ? ` · on ${p.device === "mps" ? "graphics chip" : p.device}` : "");
+    $("#st-earn").hidden = false;
+    $("#st-pending").textContent = "+" + (t.credits * f).toFixed(3);
+    if (loss[loss.length - 1] !== p.loss) loss.push(p.loss);
+    spark();
+    document.title = `${Math.round(f * 100)}% · earning · Hive`;
+  } else {
+    $("#st-bar").style.width = "0"; $("#st-prog").textContent = ""; document.title = "Hive · control panel";
+    if (!t) $("#st-earn").hidden = true;
+  }
+  const u = st.usage || {};
+  $("#use").hidden = !u.active;
+  if (u.active) {
+    $("#use-bar").style.width = Math.min(100, u.cpu_pct) + "%";
+    $("#use-text").textContent = u.paused ? "Paused · using no processor time" : `Training is using ${fmt(u.cpu_pct, 0)}% of your computer's processor and ${fmt(u.ram_gb, 1)} GB of memory${st.settings.gpu && det && det.found.gpu.kind ? ", plus the graphics chip" : ""}.`;
+  }
+  const L = s.last;
+  if (L && L.task_id !== session.lastKey && L.accepted !== undefined) {
+    session.lastKey = L.task_id || JSON.stringify(L).slice(0, 80);
+    if (L.accepted) { session.done++; session.earned += L.credits || 0; }
+    $("#n-done").textContent = session.done; $("#n-earned").textContent = fmt(session.earned, 2);
+  }
+  $("#log").innerHTML = (s.log || []).map((l) => `<li>${esc(l.t)} ${esc(l.m)}</li>`).join("");
+  const inv = s.invites;
+  if (inv && inv.ref_code) {
+    $("#inv-link").value = SERVER + "/?ref=" + inv.ref_code;
+    $("#inv-count").textContent = inv.referrals ? `${inv.referrals} friend${inv.referrals === 1 ? "" : "s"} joined through you so far.` : "";
+  }
+  if (!loaded) { fillOffer(st); loaded = true; }
+}
+
+async function poll() {
+  try { render(await api("/api/state")); } catch (e) { $("#st-detail").textContent = "lost contact with the worker: is it still running?"; }
+  setTimeout(poll, 2000);
+}
+
+async function setupServerBits() {
+  try {
+    const jobs = await api("/api/jobs");
+    const cs = jobs.filter((j) => j.kind === "commons" && ["running", "review", "paused"].includes(j.status));
+    $("#votes").innerHTML = cs.length ? cs.map((j) => `<li><span><a href="${esc(SERVER)}/model.html?id=${encodeURIComponent(j.id)}" target="_blank" rel="noopener">${esc(j.title)}</a><br><span class="small mute"><span data-votes="${esc(j.id)}">${j.votes || 0}</span> votes</span></span><button type="button" data-vote="${esc(j.id)}">Vote</button></li>`).join("") : '<li class="mute">No Commons models right now.</li>';
+    $("#don-target").innerHTML = '<option value="commons">Hive Commons (the network picks)</option>' + jobs.filter((j) => j.status === "running").map((j) => `<option value="${esc(j.id)}">${esc(j.title)}</option>`).join("");
+  } catch (e) { $("#votes").innerHTML = `<li class="bad">${esc(e.message)}</li>`; }
+  try {
+    const c = await api("/api/config");
+    if (c.support_url && /^https:\/\//.test(c.support_url)) {
+      $("#money-text").textContent = "Helps pay for the server. The payment processor handles it; Hive never sees your payment details. Money doesn't buy credits.";
+      const a = document.createElement("a"); a.className = "btn"; a.href = c.support_url; a.target = "_blank"; a.rel = "noopener noreferrer"; a.textContent = "Support Hive"; a.style.marginTop = "8px";
+      $("#money").appendChild(a);
+    }
+  } catch (e) { /* stays coming soon */ }
+  try {
+    const cat = await api("/api/catalog");
+    const PRESETS = {
+      "story-small": { label: "Story writer, small (3M parameters)", kind: "text", recipe: { arch: "tiny-gpt", config: { n_layer: 4, n_head: 4, n_embd: 256, block_size: 256 }, train: { lr: 1e-3, batch_size: 16, local_steps: 100, rounds: 100, updates_per_round: 4 } } },
+      "story-medium": { label: "Story writer, medium (10M parameters)", kind: "text", recipe: { arch: "tiny-gpt", config: { n_layer: 6, n_head: 6, n_embd: 384, block_size: 256 }, train: { lr: 6e-4, batch_size: 16, local_steps: 100, rounds: 200, updates_per_round: 6 } } },
+      "image-small": { label: "Image classifier (0.4M parameters)", kind: "image", recipe: { arch: "small-cnn", config: { channels: 1, size: 28, classes: 10, width: 32 }, train: { lr: 1e-3, batch_size: 64, local_steps: 60, rounds: 40, updates_per_round: 3 } } },
+    };
+    const recipe = () => ({ ...structuredClone(PRESETS[$("#own-preset").value].recipe), dataset: $("#own-dataset").value });
+    const estimate = async () => { try { const e = await api("/api/estimate", recipe()); $("#own-cost").textContent = `Costs ${fmt(e.cost)} credits · needs ${fmt(e.memory_mb / 1024)} GB per helper`; } catch (e) { $("#own-cost").textContent = e.message; } };
+    $("#own-preset").innerHTML = Object.entries(PRESETS).map(([k, p]) => `<option value="${k}">${esc(p.label)}</option>`).join("");
+    const fill = () => { const kind = PRESETS[$("#own-preset").value].kind; $("#own-dataset").innerHTML = cat.datasets.filter((d) => d.kind === kind).map((d) => `<option value="${esc(d.id)}">${esc(d.name)}</option>`).join(""); estimate(); };
+    $("#own-preset").onchange = fill; $("#own-dataset").onchange = estimate; fill();
+    $("#propose").onclick = async () => {
+      const m = $("#own-msg"); msg(m, "Sending…");
+      try {
+        const j = await api("/api/propose", { title: $("#own-title").value, purpose: $("#own-purpose").value, recipe: recipe(), idem: crypto.randomUUID() });
+        m.className = "msg ok"; m.innerHTML = `Sent for review. <a href="${esc(SERVER)}/model.html?id=${encodeURIComponent(j.id)}" target="_blank" rel="noopener">Its public page</a>. Credits are held until a reviewer approves it, and refunded if not.`;
+      } catch (e) { msg(m, e.message, "bad"); }
+    };
+  } catch (e) { msg($("#own-msg"), e.message, "bad"); }
+}
+
+$("#votes").onclick = async (e) => {
+  const b = e.target.closest("[data-vote]"); if (!b) return;
+  try { const r = await api("/api/vote", { job: b.dataset.vote }); document.querySelector(`[data-votes="${CSS.escape(b.dataset.vote)}"]`).textContent = r.votes; b.textContent = r.voted ? "Voted" : "Vote"; msg($("#vote-msg"), ""); }
+  catch (err) { msg($("#vote-msg"), err.message, "bad"); }
+};
+$("#toggle").onclick = async () => {
+  const st = await api("/api/state");
+  try { await api("/api/settings", { ...(st.settings.configured ? {} : offer()), enabled: !st.settings.enabled }); render(await api("/api/state")); }
+  catch (e) { msg($("#save-msg"), e.message, "bad"); }
+};
+$("#save").onclick = async () => { try { await api("/api/settings", offer()); msg($("#save-msg"), "Saved.", "ok"); } catch (e) { msg($("#save-msg"), e.message, "bad"); } };
+$("#detect").onclick = async () => {
+  msg($("#save-msg"), "Checking this computer…");
+  try { det = await api("/api/detect", {}); const st = await api("/api/state"); fillOffer({ ...st, detect: det }); msg($("#save-msg"), "Updated the recommendations.", "ok"); }
+  catch (e) { msg($("#save-msg"), e.message, "bad"); }
+};
+$("#donate").onclick = async () => {
+  const m = $("#don-msg"); msg(m, "Sending…");
+  try { const r = await api("/api/donate", { target: $("#don-target").value, amount: Number($("#don-amount").value), idem: crypto.randomUUID() }); msg(m, `Thank you. Donated ${fmt(r.amount ?? $("#don-amount").value)} credits.`, "ok"); }
+  catch (e) { msg(m, e.message, "bad"); }
+};
+$("#inv-copy").onclick = async () => { try { await navigator.clipboard.writeText($("#inv-link").value); $("#inv-copy").textContent = "Copied"; } catch (e) { $("#inv-link").select(); } };
+$("#backup").onclick = async () => { try { const r = await api("/api/backup", {}); $("#key").textContent = r.key; $("#keybox").hidden = false; } catch (e) { msg($("#id-msg"), e.message, "bad"); } };
+$("#key-copy").onclick = async () => { try { await navigator.clipboard.writeText($("#key").textContent); $("#key-copy").textContent = "Copied"; } catch (e) { } };
+$("#key-hide").onclick = () => { $("#key").textContent = ""; $("#keybox").hidden = true; };
+$("#restore").onclick = async () => {
+  const k = $("#restore-key").value.trim(); if (!k) return;
+  if ($("#restore").dataset.sure !== "1") { $("#restore").dataset.sure = "1"; $("#restore").textContent = "Replace my current key?"; msg($("#id-msg"), "Back up your current key first if it has credits. Press again to replace it."); return; }
+  try { const r = await api("/api/restore", { key: k }); $("#restore-key").value = ""; msg($("#id-msg"), "Restored member " + r.fp, "ok"); }
+  catch (e) { msg($("#id-msg"), e.message, "bad"); }
+  $("#restore").dataset.sure = ""; $("#restore").textContent = "Restore";
+};
+$("#forget").onclick = async () => {
+  if ($("#forget").dataset.sure !== "1") { $("#forget").dataset.sure = "1"; $("#forget").textContent = "Yes, forget me"; msg($("#id-msg"), "This deletes your server record and its credits. Press again to confirm."); return; }
+  try { await api("/api/forget", {}); msg($("#id-msg"), "Done. The server no longer stores a record for this key.", "ok"); }
+  catch (e) { msg($("#id-msg"), e.message, "bad"); }
+  $("#forget").dataset.sure = ""; $("#forget").textContent = "Forget me";
+};
+poll();
+setupServerBits();
+}
+</script>
+</body>
+</html>

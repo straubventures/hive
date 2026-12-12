@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hive build plan</title>
+<meta name="claude:search" content="A build plan for Hive, a volunteer compute network where people lend spare computer power to train small open research models and earn credits to train their own. Covers the safety model, anonymity, transparency, content rules, the resource form, and build status. Reads like a ruled planning document.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#e7e4df,#171513);--panel:light-dark(#fff,#211e1b);--ink:light-dark(#151311,#ece8e2);--mute:light-dark(#5d5750,#a39c93);--rule:light-dark(#151311,#ece8e2);--soft:light-dark(#cfcac2,#3a3531);--acc:light-dark(#c8371e,#ff6a4d)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Schibsted Grotesk",system-ui,sans-serif;overflow-x:clip}
+pre,.scroll{overflow-x:auto}code{overflow-wrap:anywhere;font-size:.92em}html{scroll-padding-top:72px}
+main{max-width:1240px;margin:0 auto;padding:0 20px 80px}
+header{padding:48px 0 28px;display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:40px;align-items:end;border-bottom:3px solid var(--rule)}
+h1{font-size:clamp(34px,5vw,52px);line-height:1.05;margin:0 0 16px;font-weight:700}
+h2{font-size:28px;line-height:1.1;margin:0 0 14px}
+h3{font-size:18px;margin:0 0 6px}
+p{margin:0 0 12px;max-width:68ch}
+.lede{font-size:18px}
+.mute{color:var(--mute)}
+nav{display:flex;gap:18px;padding:14px 0;border-bottom:1px solid var(--soft);white-space:nowrap}
+nav a{color:var(--ink);text-decoration:none;font-weight:500;flex:none}nav a:hover{color:var(--acc)}
+@media(min-width:900px){nav{position:sticky;top:0;background:var(--bg);z-index:2}}
+section{padding:40px 0;border-bottom:1px solid var(--soft);display:grid;grid-template-columns:minmax(0,260px) minmax(0,1fr);gap:32px}
+section>div:first-child p{font-size:15px;color:var(--mute)}
+@media(max-width:800px){header,section{grid-template-columns:minmax(0,1fr);gap:18px}}
+table{width:100%;border-collapse:collapse;background:var(--panel)}
+th,td{text-align:left;padding:11px 12px;border-bottom:1px solid var(--soft);vertical-align:top;font-size:15px}
+th{border-bottom:2px solid var(--rule);font-weight:700}
+td:first-child{font-weight:500}
+.acc{color:var(--acc);font-weight:700}
+.flow{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:0;background:var(--panel);border:2px solid var(--rule)}
+.flow div{padding:16px 14px;border-right:1px solid var(--soft)}.flow div:last-child{border:0}
+.flow b{display:block;font-size:30px;line-height:1;color:var(--acc);margin-bottom:8px}
+@media(max-width:700px){.flow{grid-template-columns:minmax(0,1fr)}.flow div{border-right:0;border-bottom:1px solid var(--soft)}}
+svg text{font-family:inherit;fill:var(--ink)}
+.diagram{background:var(--panel);border:2px solid var(--rule);padding:12px}
+ul{margin:0;padding-left:20px}li{margin:0 0 6px}
+.pill{display:inline-block;padding:2px 9px;border-radius:99px;font-size:13px;font-weight:700;border:1.5px solid currentColor}
+.done{color:light-dark(#1f6b3a,#6fd39a)}.now{color:var(--acc)}.next{color:var(--mute)}
+.never{background:var(--panel);border:2px solid var(--acc);padding:18px 20px}
+.never li{font-weight:500}
+</style><script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+<style>@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--mute)}.stack td:empty{display:none}}</style>
+</head><body><main>
+<header>
+<div>
+<h1>Hive: lend idle compute, earn credits, train open research models</h1>
+<p class="lede">The worker never runs code from the network. It runs a fixed, audited trainer that only accepts a recipe (which approved architecture, which approved public dataset, which settings). That one rule is what makes the safety promise keepable.</p>
+<p class="mute">Working name "Hive". Living plan, updated as the build moves. Last update 12 Dec 2026, afternoon.</p>
+</div>
+<div class="diagram">
+<svg viewBox="0 0 520 300" width="100%" role="img" aria-label="Diagram: website and coordinator in the cloud hand out recipes and data shards to volunteer computers, which send back weight updates">
+<rect x="150" y="14" width="220" height="92" fill="none" stroke="currentColor" stroke-width="2"/>
+<text x="260" y="40" text-anchor="middle" font-weight="700" font-size="16">hive server (Cloud Run)</text>
+<text x="260" y="62" text-anchor="middle" font-size="13">public registry · credit ledger</text>
+<text x="260" y="80" text-anchor="middle" font-size="13">coordinator · weight averaging</text>
+<text x="260" y="97" text-anchor="middle" font-size="12" opacity=".7">stores no personal data</text>
+<g font-size="13">
+<rect x="10" y="200" width="140" height="78" fill="none" stroke="currentColor" stroke-width="2"/><text x="80" y="226" text-anchor="middle" font-weight="700">your Mac</text><text x="80" y="246" text-anchor="middle">4 cores · 8 GB</text><text x="80" y="264" text-anchor="middle">only when idle</text>
+<rect x="190" y="200" width="140" height="78" fill="none" stroke="currentColor" stroke-width="2"/><text x="260" y="226" text-anchor="middle" font-weight="700">gaming PC</text><text x="260" y="246" text-anchor="middle">GPU 50% · 12 GB</text><text x="260" y="264" text-anchor="middle">nights only</text>
+<rect x="370" y="200" width="140" height="78" fill="none" stroke="currentColor" stroke-width="2"/><text x="440" y="226" text-anchor="middle" font-weight="700">old laptop</text><text x="440" y="246" text-anchor="middle">2 cores · 4 GB</text><text x="440" y="264" text-anchor="middle">plugged in only</text>
+</g>
+<g stroke="#c8371e" stroke-width="2.5" fill="none" style="stroke:var(--acc)"><path d="M215 106 L90 198"/><path d="M260 106 L260 198"/><path d="M305 106 L430 198"/></g>
+<text x="120" y="150" font-size="12" text-anchor="end">recipe + data shard ↓</text>
+<text x="400" y="150" font-size="12">↑ weight update</text>
+</svg>
+</div>
+</header>
+<nav class="scroll"><a href="#how">How it works</a><a href="#safety">Safety</a><a href="#keys">Can someone use my key?</a><a href="#privacy">Anonymity</a><a href="#transparency">Transparency</a><a href="#content">Content rules</a><a href="#offer">Resource form</a><a href="#credits">Credits and margin</a><a href="#growth">Getting people to join</a><a href="#cheating">Cheating</a><a href="#limits">Honest limits</a><a href="#build">Build status</a><a href="#questions">Questions</a></nav>
+
+<section id="how"><div><h2>How it works</h2><p>Five steps, from joining to training your own model. Join with the downloadable app (fast) or just a browser tab (slower, nothing to install).</p></div>
+<div>
+<div class="flow">
+<div><b>1</b><h3>Join</h3>Your device makes a random key. That key is your whole identity: no email, no name, no password.</div>
+<div><b>2</b><h3>Offer</h3>Click "detect", get a conservative suggestion, adjust the sliders for cores, memory, GPU and schedule.</div>
+<div><b>3</b><h3>Train</h3>The worker pulls a recipe and a small shard of public data, trains locally for a few minutes, sends back only the weight change.</div>
+<div><b>4</b><h3>Earn</h3>Verified work earns credits in a public, anonymous ledger.</div>
+<div><b>5</b><h3>Spend</h3>Propose your own model from the approved catalog. Once it passes review, the network trains it with your credits.</div>
+</div>
+<p style="margin-top:18px">Training method: <b>local-SGD with periodic averaging</b> (the DiLoCo approach). Each worker trains its own copy for a few hundred steps, then the server averages everyone's changes into the next version. It tolerates slow home internet and machines that come and go, which a normal datacenter setup cannot.</p>
+</div></section>
+
+<section id="safety"><div><h2>Safety: the network can never harm a member's computer</h2><p>Guarantees enforced by design, not by policy.</p></div>
+<div>
+<table class="stack"><thead><tr><th>Risk</th><th>How it's prevented</th></tr></thead><tbody>
+<tr><td>Running malicious code</td><td>The network sends <span class="acc">data, never code</span>. Recipes are JSON validated against a strict schema; architectures come from a short catalog built into the open-source worker. No pickle files, no plugins, no shell.</td></tr>
+<tr><td>Poisoned model files</td><td>Weights travel only as <code>safetensors</code> (a format that cannot carry code), checked against a SHA-256 hash the server signed.</td></tr>
+<tr><td>Touching your files</td><td>The worker reads and writes only its own cache folder, with a disk cap you set. Optional Docker mode adds an OS-level sandbox with no access to your home folder.</td></tr>
+<tr><td>Slowing your computer</td><td>Hard caps on threads, memory and GPU share. Pauses within seconds when you use the machine, on battery, or when CPU temperature runs high. One-click stop, always.</td></tr>
+<tr><td>Network abuse</td><td>The worker only talks to the Hive server over HTTPS. It never opens a port or accepts incoming connections.</td></tr>
+<tr><td>Impostor server</td><td>Every recipe is signed by the server's hybrid post-quantum key, which is pinned in the worker. Unsigned work is refused.</td></tr>
+<tr><td>Bad actors faking work for credits</td><td>Every update is tested on held-out data before it pays; see <a href="#cheating">why cheating doesn't pay</a>.</td></tr>
+</tbody></table>
+</div></section>
+
+<section id="keys"><div><h2>Can someone just paste in my key?</h2><p>Your question, answered. Short version: no, because the key they can see isn't the key that matters.</p></div>
+<div>
+<p><b>Post-quantum from day one.</b> Each identity is really two key pairs: <b>ML-DSA-65</b> (the NIST FIPS 204 post-quantum standard) and <b>Ed25519</b> (the classical standard). Every request carries both signatures and both must check out, so an attacker would need to break the post-quantum scheme <i>and</i> the classical one. Your member id is a hash of the two public keys.</p>
+<p>Each pair has <b>two keys</b>. The <b>public key</b> is like your account number: it's shown in the ledger, anyone can see it, and copying it gets them nothing. The <b>private key</b> is like the pen that makes your signature: it is created on your computer, saved only there, and <span class="acc">never sent to the server or anyone else</span>.</p>
+<p>Every request (ask for work, submit an update, spend credits on a model) is <b>signed</b> with your private key. The server checks the signature against your public key. Someone who types your public key into a request can't produce a matching signature, so the server rejects it with "bad signature". Forging one would mean breaking both ML-DSA-65 and Ed25519.</p>
+<table class="stack"><thead><tr><th>Attack</th><th>What stops it</th></tr></thead><tbody>
+<tr><td>Put someone's public key in a request</td><td>No valid signature without their private key</td></tr>
+<tr><td>Copy one of their real signed requests and send it again</td><td>Each signature covers the exact time, path and content; the server refuses anything older than 5 minutes or already seen</td></tr>
+<tr><td>Take their request and change the body (e.g. spend more)</td><td>The signature covers a hash of the body, so any change breaks it</td></tr>
+<tr><td>Steal a task assigned to them</td><td>Tasks are bound to the key that leased them; submissions from another key are refused</td></tr>
+<tr><td>Steal the private key file itself</td><td>The real risk, same as a password file. It sits in your own user folder with owner-only permissions (app) or as a non-exportable browser key (tab). Keep a backup; don't share it</td></tr>
+</tbody></table>
+</div></section>
+
+<section id="privacy"><div><h2>Anonymity, visibly</h2><p>The site shows exactly what is stored, live, on a "What we know about you" page. The answer is a key and a credit balance.</p></div>
+<div>
+<table class="stack"><thead><tr><th>Stored</th><th>Never stored</th></tr></thead><tbody>
+<tr><td>Member id: a hash of your public keys (made on your device)</td><td>Name, email, phone, payment details</td></tr>
+<tr><td>Credit balance and work receipts</td><td>IP addresses (request logging is turned off and excluded in Google Cloud)</td></tr>
+<tr><td>Rounded capacity you chose to offer (e.g. "4 cores, 8 GB")</td><td>Machine name, serial numbers, OS username, files, browsing</td></tr>
+<tr><td>Models you proposed (public by design)</td><td>Cookies, analytics, trackers, fingerprinting</td></tr>
+</tbody></table>
+<p style="margin-top:14px">Lose your key, lose your credits: there is no account recovery, because there is no account. The key can be exported as a backup phrase.</p>
+</div></section>
+
+<section id="transparency"><div><h2>Everything trained is public</h2><p>A public registry anyone can browse without joining.</p></div>
+<div><ul>
+<li><b>Every model</b>: architecture, size, purpose statement, who proposed it (anonymous key), training curve, and downloadable weights when finished.</li>
+<li><b>Every dataset</b>: source link, license, size, SHA-256 hash of every shard, review record showing who approved it and when.</li>
+<li><b>Every job</b>: which recipe, how many workers, compute spent, live loss chart.</li>
+<li><b>The ledger</b>: every credit earned and spent, keyed by anonymous key.</li>
+<li><b>The worker itself</b>: open source, so anyone can confirm it does only what it claims.</li>
+</ul></div></section>
+
+<section id="content"><div><h2>Content rules</h2><p>Research use only. Datasets are the gate, because a model only learns what it's shown.</p></div>
+<div>
+<div class="never"><h3>Never allowed</h3><ul>
+<li>Pornography or any sexual or explicit content</li>
+<li>Personal data: scraped profiles, faces of private people, private messages, medical or financial records</li>
+<li>Models meant for weapons, surveillance, harassment, deception or malware</li>
+<li>Copyrighted material without a license that permits training</li>
+</ul></div>
+<p style="margin-top:16px"><b>How it's enforced.</b> Only datasets in the approved catalog can be used. Launch catalog: Wikipedia text, TinyStories, Project Gutenberg public-domain books, CIFAR-10, MNIST, public-domain code. New datasets can be proposed, go through automated screening (explicit-content and personal-data filters), then a human reviewer, then a 7-day public notice before use. Model proposals state a research purpose and get the same review. Anyone can flag anything; flagged jobs pause automatically.</p>
+</div></section>
+
+<section id="offer"><div><h2>Resource form</h2><p>What a volunteer sets. "Detect my computer" fills these with half of what's free, then you can only adjust them down from the safe maximum.</p></div>
+<div>
+<table class="stack"><thead><tr><th>Setting</th><th>What it means</th><th>Detect suggests</th></tr></thead><tbody>
+<tr><td>CPU cores</td><td>Threads the trainer may use</td><td>Half your cores, keeping at least 2 for you</td></tr>
+<tr><td>Memory (RAM)</td><td>Ceiling for model + data in memory</td><td>25% of total</td></tr>
+<tr><td>GPU</td><td>Use graphics chip (NVIDIA, or Apple Silicon)</td><td>On if found, at 50% of video memory</td></tr>
+<tr><td>Disk cache</td><td>Space for model and data shards</td><td>5 GB</td></tr>
+<tr><td>Bandwidth</td><td>Upload/download cap per day</td><td>2 GB/day</td></tr>
+<tr><td>Schedule</td><td>Always, only when idle, or set hours</td><td>Only when idle</td></tr>
+<tr><td>Power</td><td>Pause on battery, pause when hot</td><td>Both on</td></tr>
+</tbody></table>
+</div></section>
+
+<section id="credits"><div><h2>Credits and the network's margin</h2><p>Designed for what you expect: most people donate and never spend; a smaller group trains their own models.</p></div>
+<div>
+<table class="stack"><thead><tr><th>Rule</th><th>Number</th><th>Why</th></tr></thead><tbody>
+<tr><td>Earn</td><td>1 credit per compute unit</td><td>1 unit is about one minute of a laptop CPU core training. Paid for verified work, not time online; GPUs earn faster because they do more work</td></tr>
+<tr><td>Spend</td><td><span class="acc">1.25 credits per unit</span></td><td>10% covers verification and rejected work; 15% is the network's share</td></tr>
+<tr><td>Starting bonus</td><td>50 credits</td><td>Paid once, when your computer's first piece of work is accepted</td></tr>
+<tr><td>Invite bonus</td><td>100 credits each</td><td>When an invited friend has done ~60 credits of accepted work, inviter and friend both get 100 (cap 10 per inviter; own-model only; the invite link is forgotten once paid)</td></tr>
+<tr><td>Network operations reserve</td><td>Up to 10%, only when needed</td><td>Verification, evaluating finished models and screening datasets always get capacity. When there is no such work, the 10% goes back to everyone else</td></tr>
+<tr><td>Who goes first</td><td>Operations, then models members paid for, then Hive Commons</td><td>Nobody's research gets priority, including yours: you pay credits like any member</td></tr>
+<tr><td>Hive Commons models</td><td>Chosen by member vote</td><td>One vote per member whose computer has helped. The most-voted Commons models train first on leftover capacity</td></tr>
+<tr><td>Donating credits</td><td>Any amount</td><td>Give credits to any model in training (it gets more capacity) or to Hive Commons</td></tr>
+<tr><td>Buying or selling credits</td><td>Not possible</td><td>Keeps it from looking or acting like a crypto token</td></tr>
+</tbody></table>
+<h3 style="margin-top:22px">Worked example: 100 members for a month</h3>
+<p>Each member's computer does 100 units of work. 85 are donors who never spend; 15 train their own models and spend everything they earned plus the bonus (150 credits each).</p>
+<div class="flow" style="grid-template-columns:repeat(3,minmax(0,1fr))">
+<div><b>10,000</b>units of compute donated in total</div>
+<div><b>1,800</b>units go to members' own models (2,250 credits ÷ 1.25)</div>
+<div><b>8,200</b>units, 82%, go to Hive Commons models that members vote for</div>
+</div>
+<p style="margin-top:14px">The margin is in compute, which is what the network makes, and it belongs to the community through the vote, not to the admins. If you later want money to run it, the clean route is to let universities or companies <b>sponsor</b> Commons models for cash, never to sell members' credits. One open choice: credits could expire after 12 months of inactivity, which stops a large pile of unspent bonuses being cashed in at once. Currently they don't expire.</p>
+</div></section>
+
+<section id="growth"><div><h2>Getting people to join</h2><p>A plan you can run with no budget. The pitch: "Folding@home for open AI research: anonymous, open source, every model public."</p></div>
+<div>
+<h3>Who to reach, and what they want</h3>
+<table class="stack"><thead><tr><th>Group</th><th>Where they are</th><th>What gets them</th></tr></thead><tbody>
+<tr><td>Donors with idle machines</td><td>r/BOINC, r/homelab, r/selfhosted, Folding@home and BOINC forums, PC gaming communities</td><td>Feeling useful, a visible contribution count, zero risk to their computer</td></tr>
+<tr><td>Hobbyists who want to train models</td><td>r/LocalLLaMA, r/MachineLearning ([P] posts), Hugging Face forums, ML Discord servers, Hacker News</td><td>Free compute in return for compute, and the novelty of a volunteer-trained model</td></tr>
+<tr><td>Students and teachers</td><td>University ML clubs, CS teachers, high-school coding clubs</td><td>A real, safe way to show how models are trained; the browser tab needs no install</td></tr>
+<tr><td>Privacy-minded people</td><td>Privacy subreddits, Mastodon and Bluesky tech circles</td><td>No accounts and nothing collected, provable from the open source</td></tr>
+</tbody></table>
+<h3 style="margin-top:22px">Sequence</h3>
+<table class="stack"><thead><tr><th>When</th><th>What to do</th></tr></thead><tbody>
+<tr><td>2 weeks before</td><td>Site live, worker code on GitHub with a clear README. Get 20 to 50 friends and family running the tab or app so the live counter isn't zero, and let "Storyteller 3M" finish so there's a real result with sample stories to show.</td></tr>
+<tr><td>Launch day (a Tuesday or Wednesday, 8am Pacific)</td><td>"Show HN: Hive, train open models on volunteer computers, no accounts." Then r/LocalLLaMA and r/MachineLearning (as [P]), r/BOINC, r/homelab, r/selfhosted, a day apart, each post written for that crowd. A short thread on X and Bluesky with a screen recording of the live training chart.</td></tr>
+<tr><td>Launch week</td><td>Be in every comment thread answering questions fast. Expect "is this crypto?" and "how is it safe?" and link straight to the safety and key pages.</td></tr>
+<tr><td>Weekly after</td><td>A short public "Hive report": compute donated, models finished, a funny sample from a tiny model mid-training. Post it in the same places. Milestones ("first model trained entirely by strangers' laptops") are the posts that spread.</td></tr>
+<tr><td>Month 2 onward</td><td>Email 10 university ML clubs and teachers offering a classroom model; submit to AI newsletters; Product Hunt once the site is polished. Optional: one $200–500 sponsored slot in an AI newsletter.</td></tr>
+</tbody></table>
+<h3 style="margin-top:22px">Keep people coming back</h3>
+<ul><li>Public leaderboard of anonymous keys ("hx-3f9a gave 412 compute hours") and named teams people can choose to join.</li>
+<li>Members vote on which Commons model to train next.</li>
+<li>Every finished model gets a page with download, samples and the contributor count: a thing to share.</li></ul>
+<p style="margin-top:14px"><b>Measuring it</b> without breaking the privacy promise: use only the public counters the site already shows (members, online now, compute donated). No analytics, no tracking links. Say "no crypto, no token, credits can't be sold" in the first line of every launch post.</p>
+</div></section>
+
+<section id="cheating"><div><h2>Why cheating doesn't pay</h2><p>Nobody can stop a person editing the open-source worker on their own computer. The design makes every way of faking work either caught, unprofitable, or both.</p></div>
+<div>
+<p><b>What a cheater wants:</b> credits without doing the training. <b>What credits buy:</b> only training time for a model that has passed human review, trains in public on an approved dataset, and is published for everyone. They can't be sold, cashed out or moved to someone else's model, so even a successful cheat wins very little.</p>
+<h3 style="margin-top:18px">Every update is checked before it pays</h3>
+<table class="stack"><thead><tr><th>Cheat</th><th>What the server sees</th><th>Result</th></tr></thead><tbody>
+<tr><td>Send random numbers instead of training</td><td>The model gets worse on held-out text it never sent anyone</td><td>Rejected, 0 credits</td></tr>
+<tr><td>Send a tiny "do nothing" change</td><td>The change is far smaller than real training at those settings always produces</td><td>Rejected, 0 credits</td></tr>
+<tr><td>Claim it did more work than it did</td><td>Nothing to claim: the server computes the credit amount from the recipe, never from the worker's report</td><td>Can't be inflated</td></tr>
+<tr><td>Send a corrupt or oversized file</td><td>Not valid safetensors, wrong shapes, NaN values, or a change too large to be real</td><td>Rejected, 0 credits</td></tr>
+<tr><td>Submit someone else's task</td><td>Tasks are bound to the key that leased them</td><td>Refused</td></tr>
+<tr><td>Keep trying anyway</td><td>Most recent updates rejected</td><td>Key gets no work for 6 hours</td></tr>
+<tr><td>Make many keys to farm the 50-credit bonus</td><td>Each key must do a real accepted task first, and the bonus can only fund that key's own model, never be donated or pooled</td><td>Many tiny balances that can't be combined</td></tr>
+</tbody></table>
+<h3 style="margin-top:18px">So cheating costs more than honest work</h3>
+<p>A fake update still has to be downloaded, built and uploaded, and it earns nothing. A real one earns credits. The cheapest way to get credits is to do the work, which is the point.</p>
+<p class="mute"><b>Limit:</b> the held-out check proves an update helps, not that every one of the 100 steps was run. Someone could do, say, 70 steps and still pass; they've still done most of the real work. Next layer, planned: send about 1 in 20 shards to two app workers with the same random seed and compare results, which catches shortcuts directly.</p>
+</div></section>
+
+<section id="limits"><div><h2>Honest limits</h2><p>What to expect, so nobody's promised the impossible.</p></div>
+<div>
+<p>Home computers over home internet are good at <b>small models</b>: language models up to roughly 50–150 million parameters (enough to write simple stories or autocomplete code), image classifiers, and fine-tuning small open models. They won't train a ChatGPT-class model; that takes thousands of datacenter GPUs wired together. The catalog is sized to what this network can finish.</p>
+<p>No system can prove a volunteer didn't tamper with their own copy of the worker; verification makes cheating pointless rather than impossible (see <a href="#cheating">why cheating doesn't pay</a>).</p>
+</div></section>
+
+<section id="build"><div><h2>Build status</h2><p>Being built now. This list updates as pieces land.</p></div>
+<div>
+<table class="stack"><thead><tr><th>Piece</th><th>Built with</th><th>Status</th></tr></thead><tbody>
+<tr><td>Plan (this page)</td><td></td><td><span class="pill done">Done</span></td></tr>
+<tr><td>Server API: keys, registry, ledger, coordinator, multi-admin review</td><td>Python FastAPI on Cloud Run, Firestore, Cloud Storage</td><td><span class="pill done">Working locally</span></td></tr>
+<tr><td>Website: registry, join, offer form, propose a model, privacy page</td><td>Static site served by the same service</td><td><span class="pill now">Building</span></td></tr>
+<tr><td>App worker: detect, sandboxed trainer (no network, writes only its own folder)</td><td>Python + PyTorch</td><td><span class="pill done">First task trained and accepted</span></td></tr><tr><td>App control panel: sliders, credits, train a model</td><td>Local page at 127.0.0.1:7777; one-line installer (curl | sh) pinned to the server's key</td><td><span class="pill done">Working locally</span></td></tr><tr><td>Tab worker: train in the browser, no install</td><td>TensorFlow.js in a Web Worker, same models and weights; checks its graphics backend against the CPU at startup and skips one that computes wrongly (WebGPU did on the test Mac, so it uses WebGL)</td><td><span class="pill done">Work accepted in Chrome</span></td></tr>
+<tr><td>Recipe catalog: tiny GPT, CNN image classifier</td><td>Built into worker</td><td><span class="pill done">Done</span></td></tr><tr><td>Launch datasets: TinyStories, 16 Gutenberg novels, MNIST</td><td>Hashed shards, screened</td><td><span class="pill done">Done</span></td></tr>
+<tr><td>Invite bonus: 100 credits each when an invited friend has helped ~1 hour (cap 10)</td><td>Server + tab page + app</td><td><span class="pill done">Working locally</span></td></tr><tr><td>Verification (held-out loss check) and credit payouts</td><td>Server</td><td><span class="pill done">Working locally</span></td></tr>
+<tr><td>Economics: 1.25× spend price, 10% operations reserve, neutral scheduling, Commons voting, credit donations</td><td>Server</td><td><span class="pill done">Working locally</span></td></tr><tr><td>Post-quantum identities: ML-DSA-65 + Ed25519 hybrid, both must verify</td><td>App and browser, tested across both</td><td><span class="pill done">Done</span></td></tr><tr><td>Deploy: Cloud Run + Firebase Hosting</td><td>Cloud Run</td><td><span class="pill next">Next</span></td></tr>
+<tr><td>End-to-end test: 3 workers train TinyStories GPT</td><td>Local + live</td><td><span class="pill next">Next</span></td></tr>
+</tbody></table>
+</div></section>
+
+<section id="questions"><div><h2>Questions for you</h2><p>One new one from your donation request.</p></div>
+<div>
+<table class="stack"><thead><tr><th>Question</th><th>Default I'm using</th></tr></thead><tbody>
+<tr><td>Name and domain?</td><td><b>Decided:</b> Hive, at hive.web.app if free, otherwise hivemind.web.app</td></tr>
+<tr><td>Who reviews datasets and model proposals?</td><td><b>Decided:</b> you are the owner-admin and can add other admins from the admin page. Admins only approve or reject proposals, sources and datasets that passed the automated checks; flagged items, running models, datasets, jobs and the payment link are owner-only (admins can't see or change the link). Any admin can be removed by a majority vote of the rest of the team (owner counts as one); the owner can remove anyone directly and can't be voted out.</td></tr>
+<tr><td>Worker as a downloadable app, or browser tab?</td><td><b>Decided:</b> both from day one. The site says plainly the app is much faster and earns credits faster; the tab is fine, just slower</td></tr>
+<tr><td>Starter credits for new members?</td><td><b>Decided:</b> 50-credit bonus the moment your computer's first piece of work is accepted</td></tr>
+<tr><td>Open-source the worker on GitHub?</td><td><b>Decided:</b> yes, fully open source</td></tr>
+<tr><td>Money donations: which account should receive them? (Stripe, Ko-fi, GitHub Sponsors or Buy Me a Coffee)</td><td>A "Support Hive" button linking to the processor. They handle payment details; Hive stores nothing. Needs your account link. Credit donations work now without it</td></tr>
+</tbody></table>
+</div></section>
+</main></body></html>

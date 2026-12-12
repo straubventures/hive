@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Help in this tab · Hive</title>
+<meta name="description" content="Lend this browser tab to train open research models. Nothing to install.">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 1.6 21 6.8v10.4l-9 5.2-9-5.2V6.8z' fill='%23ffc21a' stroke='%2316130f' stroke-width='2' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/css/fonts.css">
+<link rel="stylesheet" href="/css/site.css">
+</head>
+<body>
+<a class="sr" href="#main">Skip to content</a>
+<header class="site-head">
+  <div class="wrap">
+    <a class="wordmark" href="/" aria-label="Hive home"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 1.6 21 6.8v10.4l-9 5.2-9-5.2V6.8z" fill="#ffc21a" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg><span>Hive</span></a>
+    <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav">Menu</button>
+    <nav class="site-nav" id="site-nav" aria-label="Main">
+      <a href="/models.html">Models</a>
+      <a href="/datasets.html">Datasets</a>
+      <a href="/ledger.html">Ledger</a>
+      <a href="/credits.html">Credits</a>
+      <a href="/safety.html">Safety</a>
+      <a href="/privacy.html">Privacy</a>
+      <a class="btn btn-tab" href="/contribute.html" aria-current="page">Help in this tab</a>
+      <a class="btn btn-primary" href="/download.html">Download</a>
+    </nav>
+  </div>
+</header>
+<main id="main">
+<style>
+.use{margin:4px 0 14px}.use-bar{height:6px;background:var(--soft);margin-bottom:6px}.use-bar i{display:block;height:100%;width:0;background:var(--mute);transition:width 1s}
+.earn{display:flex;flex-wrap:wrap;gap:14px;align-items:center;justify-content:space-between;margin:8px 0 14px}
+.earn b{font:800 26px/1 Archivo,sans-serif;color:var(--honey);font-variant-numeric:tabular-nums}
+.earn figure{margin:0;text-align:right}.earn canvas{display:block;width:160px;height:40px}
+@keyframes hivepulse{0%{box-shadow:0 0 0 0 color-mix(in srgb,var(--honey) 60%,transparent)}100%{box-shadow:0 0 0 12px transparent}}
+body[data-state=training] .dot{animation:hivepulse 1.4s ease-out infinite}
+@keyframes hivepop{0%{transform:scale(1)}40%{transform:scale(1.25)}100%{transform:scale(1)}}
+.pop{display:inline-block;animation:hivepop .6s ease-out}
+@media (prefers-reduced-motion:reduce){body[data-state=training] .dot,.pop{animation:none}}
+#vote-dlg{border:0;border-radius:14px;padding:22px;max-width:min(520px,92vw);background:var(--bg,#fff);color:inherit;box-shadow:0 20px 60px rgba(0,0,0,.3)}#vote-dlg::backdrop{background:rgba(0,0,0,.45)}.vd-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin:12px 0}.vd-facts dt{font-size:.8rem;opacity:.7}.vd-facts dd{margin:0;font-weight:600}.vd-actions{display:flex;flex-wrap:wrap;gap:8px}
+.don-pick{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px;margin:8px 0 12px}.don-opt{border:1px solid var(--soft,#ddd);border-radius:10px;padding:10px;display:grid;gap:4px}.don-opt.on{border-color:currentColor}
+.inv-row{display:flex;gap:8px;margin:10px 0}.inv-row input{flex:1;min-width:0;font-size:.85rem}
+.tabw{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:28px;align-items:start}
+@media(max-width:860px){.tabw{grid-template-columns:minmax(0,1fr)}}
+.engine{background:var(--panel);border:2px solid var(--rule);padding:22px}
+.engine .state{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.engine .state b{font:800 30px/1.05 Archivo,sans-serif}
+.dot{width:14px;height:14px;border-radius:50%;background:var(--mute);flex:none}
+body[data-state=training] .dot{background:var(--honey);box-shadow:0 0 0 4px color-mix(in srgb,var(--honey) 35%,transparent)}
+body[data-state=problem] .dot{background:var(--acc)}
+#tab-start{font-size:18px;padding:14px 26px;margin-top:16px}
+#tab-start.on{background:var(--ink);color:var(--bg)}
+.prog{height:12px;background:var(--soft);margin:16px 0 6px}
+.prog i{display:block;height:100%;width:0;background:var(--honey);transition:width .3s}
+#tab-log{list-style:none;padding:0;margin:14px 0 0;max-height:240px;overflow:auto;font-size:14px}
+#tab-log li{padding:5px 0;border-bottom:1px solid var(--soft)}
+#tab-log li.ok{color:var(--ok)}#tab-log li.bad{color:var(--acc)}
+#tab-log time{color:var(--mute);font-variant-numeric:tabular-nums;margin-right:6px}
+.nums{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:18px 0}
+.nums div{border-top:3px solid var(--honey);padding-top:6px}
+.nums b{display:block;font:800 28px/1.1 Archivo,sans-serif}
+.nums span{font-size:14px;color:var(--mute)}
+input[type=range]{width:100%;accent-color:var(--honey);height:44px}
+.switch{display:flex;gap:10px;align-items:center;min-height:44px}
+.switch input{width:22px;height:22px;accent-color:var(--honey)}
+.idbox code{font-size:12px;word-break:break-all}
+.vote-list{list-style:none;padding:0;margin:0}
+.vote-list li{display:flex;justify-content:space-between;gap:12px;align-items:center;padding:10px 0;border-bottom:1px solid var(--soft)}
+</style>
+<section class="page-head">
+  <div class="wrap">
+    <h1>Help in this tab</h1>
+    <p>Keep this tab open and your browser trains small open research models, earning you credits. Nothing to install. <strong>The <a href="/download.html">downloadable app</a> is faster and earns credits quicker</strong>, because it can use your graphics chip and can keep helping when you step away. It only ever uses the share of your computer you choose, and pauses the moment you need it. This tab is totally fine too, just slower.</p>
+  </div>
+</section>
+<section class="band">
+  <div class="wrap tabw">
+    <div class="engine" aria-live="polite">
+      <div class="state"><span class="dot"></span><b id="tab-state">Loading</b></div>
+      <p id="tab-detail" class="mute">getting ready</p>
+      <p id="tab-job" class="small"></p>
+      <div class="prog"><i id="tab-bar"></i></div>
+      <p id="tab-progress" class="small mute"></p>
+      <div class="earn" id="tab-earn" hidden>
+        <div><b id="tab-pending">+0.000</b> <span>credits earned so far on this piece</span><br><span class="small mute" id="tab-pay">paid as soon as the server checks it</span></div>
+        <figure><canvas id="tab-spark" width="160" height="40" aria-label="How wrong the model is; a line going down means it is learning"></canvas><figcaption class="small mute"><span id="tab-err">How wrong the model's guesses are</span><br>going down = it's learning from the training</figcaption></figure>
+      </div>
+      <div id="tab-use" class="use" hidden>
+        <div class="use-bar"><i id="tab-use-bar"></i></div>
+        <p class="small mute"><span id="tab-use-text"></span><br>How much of each 10 seconds this tab spends training (updates every 10s). Browsers can't read exact usage; the app shows real figures.</p>
+      </div>
+      <button id="tab-start" class="btn btn-primary" type="button">Start helping</button>
+      <div class="nums">
+        <div><b id="tab-balance">0.0</b><span>credits</span></div>
+        <div><b id="tab-done">0</b><span>pieces of work this visit</span></div>
+        <div><b id="tab-earned">0.00</b><span>earned this visit</span></div>
+      </div>
+      <p class="small">Engine: <span id="tab-engine">starts when you press Start</span></p>
+      <ul id="tab-log"></ul>
+    </div>
+    <div class="stack">
+      <div class="card">
+        <h3>How hard this tab works</h3>
+        <label for="tab-intensity">Share of time spent training: <strong id="tab-intensity-v">30%</strong></label>
+        <input id="tab-intensity" type="range" min="10" max="100" step="10" value="30" list="tab-marks">
+        <datalist id="tab-marks"><option value="50" label="Recommended"></option></datalist>
+        <p class="small mute">We start gently at 30%. <strong>Recommended: 50%</strong>, which most computers handle without you noticing. <button id="tab-rec" class="btn btn-small" type="button">Use recommended</button></p>
+        <p class="small mute">Lower keeps your computer cooler and quieter. Training pauses between steps for the rest of the time.</p>
+        <label class="switch"><input id="tab-hidden" type="checkbox" checked> Pause when this tab is in the background</label>
+        <label class="switch" id="tab-charger-row" hidden><input id="tab-charger" type="checkbox"> Only while plugged in</label>
+      </div>
+      <div class="card">
+        <h3>What this tab does</h3>
+        <ul class="small">
+          <li>Downloads a model and a small slice of an approved public dataset, checks both against their published fingerprints.</li>
+          <li>Trains for a few minutes inside your browser's sandbox, then sends back only the change to the model.</li>
+          <li>Never reads your files, other tabs or anything about you. No cookies, no tracking.</li>
+        </ul>
+      </div>
+      <div class="card idbox">
+        <h3>Your anonymous identity</h3>
+        <p class="small">Member <strong id="tab-fp">…</strong>. Made in this browser with post-quantum keys (ML-DSA-65 + Ed25519) that never leave it. Clearing this site's data erases it and its credits; for an identity you can back up and move, use the app.</p>
+        <details><summary>Member id</summary><code id="tab-pub"></code></details>
+      </div>
+      <div class="card">
+        <h3>Invite friends, both get 100 credits</h3>
+        <p class="small">When someone you invite has helped for about an hour, you each get 100 credits for training your own model. Your link carries no name, just a code.</p>
+        <div class="inv-row"><input id="inv-link" type="text" readonly aria-label="Your invite link"><button id="inv-copy" class="btn btn-small" type="button">Copy</button></div>
+        <p id="inv-count" class="small mute" aria-live="polite"></p>
+        <p id="inv-mine" class="small"></p>
+      </div>
+    </div>
+  </div>
+</section>
+<section class="band band-panel">
+  <div class="wrap grid-3">
+    <div class="card">
+      <h3>Vote for a Hive Commons model</h3>
+      <p class="small mute">One vote per member whose computer has helped. Most votes train first.</p>
+      <ul class="vote-list" id="vote-list"><li class="mute">Loading…</li></ul>
+      <p id="vote-msg" class="small" aria-live="polite"></p>
+      <dialog id="vote-dlg" aria-labelledby="vd-title">
+        <h3 id="vd-title"></h3>
+        <p id="vd-purpose"></p>
+        <dl id="vd-facts" class="vd-facts"></dl>
+        <p id="vd-msg" class="small" aria-live="polite"></p>
+        <div class="vd-actions"><button id="vd-vote" class="btn btn-primary" type="button">Vote</button><a id="vd-full" class="btn" href="#">Full details</a><button id="vd-close" class="btn" type="button">Close</button></div>
+      </dialog>
+    </div>
+    <form class="card" id="own-form">
+      <h3>Train your own model</h3>
+      <label for="own-preset">Kind of model</label><select id="own-preset"></select>
+      <label for="own-dataset">Approved dataset</label><select id="own-dataset"></select>
+      <label for="own-title">Title</label><input id="own-title" type="text" maxlength="80" required>
+      <label for="own-purpose">Research purpose (public)</label><textarea id="own-purpose" minlength="40" maxlength="1200" required placeholder="What you want to learn from training it."></textarea>
+      <p class="small"><strong id="own-cost"></strong></p>
+      <button class="btn btn-primary" type="submit">Send for review</button>
+      <p id="own-msg" class="small" aria-live="polite"></p>
+    </form>
+    <form class="card" id="don-form">
+      <h3>Donate</h3>
+      <div class="don-pick" role="group" aria-label="What to donate">
+        <div class="don-opt on"><b>Credits you earned</b><span class="small">Your computer's work goes to a model you choose.</span></div>
+        <div class="don-opt" id="don-money"><b>Money</b><span class="small" id="don-money-text">Coming soon. Helps pay for the server; Hive never sees your payment details.</span></div>
+      </div>
+      <label for="don-target">To</label><select id="don-target"></select>
+      <label for="don-amount">Credits</label><input id="don-amount" type="number" min="0.1" step="0.1" value="5" required>
+      <button class="btn" type="submit">Donate</button>
+      <p class="small mute">Your 50-credit starting bonus can only fund your own model.</p>
+      <p id="don-msg" class="small" aria-live="polite"></p>
+    </form>
+  </div>
+</section>
+</main>
+<footer class="site-foot">
+  <div class="wrap">
+    <nav aria-label="Footer">
+      <a href="/rules.html">Rules</a>
+      <a href="/privacy.html">Privacy</a>
+      <a href="/safety.html">Safety</a>
+      <a href="/credits.html">Credits</a>
+      <a class="small" href="/admin.html">Admin</a>
+    </nav>
+    <p>Open source · No accounts · No tracking</p>
+  </div>
+</footer>
+<script src="/js/site.js"></script>
+<script src="/vendor/mldsa65.js"></script>
+<script src="/js/hive.js"></script>
+<script src="/js/contribute.js"></script>
+</body>
+</html>

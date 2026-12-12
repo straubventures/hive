@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Model · Hive</title>
+<meta name="description" content="A model trained by the Hive volunteer network: purpose, recipe, training curve, samples and weights.">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 1.6 21 6.8v10.4l-9 5.2-9-5.2V6.8z' fill='%23ffc21a' stroke='%2316130f' stroke-width='2' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/css/fonts.css">
+<link rel="stylesheet" href="/css/site.css">
+</head>
+<body>
+<a class="sr" href="#main">Skip to content</a>
+<header class="site-head">
+  <div class="wrap">
+    <a class="wordmark" href="/" aria-label="Hive home"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 1.6 21 6.8v10.4l-9 5.2-9-5.2V6.8z" fill="#ffc21a" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg><span>Hive</span></a>
+    <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav">Menu</button>
+    <nav class="site-nav" id="site-nav" aria-label="Main">
+      <a href="/models.html">Models</a>
+      <a href="/datasets.html">Datasets</a>
+      <a href="/ledger.html">Ledger</a>
+      <a href="/credits.html">Credits</a>
+      <a href="/safety.html">Safety</a>
+      <a href="/privacy.html">Privacy</a>
+      <a class="btn btn-tab" href="/contribute.html">Help in this tab</a>
+      <a class="btn btn-primary" href="/download.html">Download</a>
+    </nav>
+  </div>
+</header>
+<main id="main">
+<section class="page-head">
+  <div class="wrap">
+    <p class="small" style="margin-bottom:10px"><a href="/models.html">All models</a></p>
+    <h1 id="title">Loading…</h1>
+    <p id="purpose"></p>
+  </div>
+</section>
+<div id="body"></div>
+</main>
+<footer class="site-foot">
+  <div class="wrap">
+    <nav aria-label="Footer">
+      <a href="/rules.html">Rules</a>
+      <a href="/privacy.html">Privacy</a>
+      <a href="/safety.html">Safety</a>
+      <a href="/credits.html">Credits</a>
+      <a class="small" href="/admin.html">Admin</a>
+    </nav>
+    <p>Open source · No accounts · No tracking</p>
+  </div>
+</footer>
+<script src="/js/site.js"></script>
+<script>
+(async () => {
+  const H = Hive, esc = H.esc, body = document.getElementById("body");
+  const id = new URLSearchParams(location.search).get("id");
+  if (!id) { document.getElementById("title").textContent = "No model chosen"; body.innerHTML = '<section class="band"><div class="wrap"><p><a href="/models.html">See all models</a></p></div></section>'; return; }
+  let j;
+  try { j = await H.api("/api/jobs/" + encodeURIComponent(id)); }
+  catch (e) {
+    document.getElementById("title").textContent = e.status === 404 ? "Model not found" : "Couldn't load this model";
+    body.innerHTML = `<section class="band"><div class="wrap"><p class="alert">${esc(e.message)}</p><p><a href="/models.html">See all models</a></p></div></section>`;
+    return;
+  }
+  document.title = j.title + " · Hive";
+  document.getElementById("title").textContent = j.title;
+  document.getElementById("purpose").textContent = j.purpose || "";
+  const r = j.recipe || {}, cfg = r.config || {}, tr = r.train || {};
+  const p = H.progress(j);
+  const proposer = H.proposer(j.proposer, j.kind);
+  const rows = (o) => Object.entries(o).map(([k, v]) => `<tr><td class="mono">${esc(k)}</td><td>${esc(typeof v === "object" ? JSON.stringify(v) : v)}</td></tr>`).join("");
+  const rv = j.review;
+  body.innerHTML = `
+  <section class="band">
+    <div class="wrap stack">
+      <div class="row" style="gap:12px;align-items:center">${H.tag(j.status)}
+        <span class="mute">Proposed by <strong style="color:var(--ink)">${esc(proposer)}</strong>${j.kind === "member" && proposer.startsWith("hx-") ? ' <span class="small">(anonymous key, <a href="/ledger.html?who=' + encodeURIComponent(proposer) + '">ledger</a>)</span>' : ""} · ${esc(H.ago(j.created))}</span></div>
+      <dl class="kv">
+        <div><dt>Parameters</dt><dd>${H.compact(j.params)}</dd></div>
+        <div><dt>Memory per worker</dt><dd>${H.mb(j.memory_mb)}</dd></div>
+        <div><dt>Contributors</dt><dd>${H.num(j.contributors)}</dd></div>
+        <div><dt>Compute used</dt><dd>${H.pflops(j.compute_flops)} PFLOPs</dd></div>
+        <div><dt>Updates accepted</dt><dd>${H.num(j.accepted || 0)}</dd></div>
+        <div><dt>Validation loss</dt><dd>${H.loss(j.val_loss)}</dd></div>
+        <div><dt>Budget</dt><dd>${H.credits(j.cost)} cr</dd></div>
+        <div><dt>Credits donated</dt><dd>${H.credits(j.donated || 0)}</dd></div>
+      </dl>
+      ${j.kind === "commons" ? `<p class="note"><strong>${H.votes(j.votes)}</strong> from members. Hive Commons models are chosen by member vote, one vote per member whose computer has helped, and the most-voted train first on leftover capacity. Vote from the <a href="/contribute.html">tab page</a> or the app.</p>` : ""}
+      ${j.kind === "ops" ? '<p class="note">This is network operations work (verification, evaluating finished models, dataset screening). It may use up to 10% of capacity, only while such work exists.</p>' : ""}
+      <div>${H.bar(j)}</div>
+    </div>
+  </section>
+
+  <section class="band band-panel" aria-labelledby="curve">
+    <div class="wrap">
+      <h2 id="curve">Training curve</h2>
+      <p class="mute">Loss on held-out validation data after each round. Lower is better.</p>
+      <div class="chart-box"><svg class="chart" id="chart" role="img" aria-label="Validation loss by round"></svg></div>
+    </div>
+  </section>
+
+  ${r.arch === "tiny-gpt" ? `<section class="band" aria-labelledby="samples-h"><div class="wrap">
+    <h2 id="samples-h">Text samples</h2>
+    <p class="mute">What the model writes at its current stage. Early rounds look like noise; that's normal.</p>
+    <div class="samples">${(j.samples || []).length ? j.samples.map((s) => `<div class="sample">${esc(typeof s === "object" ? (s.text || JSON.stringify(s)) : s)}${typeof s === "object" && s.round != null ? `<div class="small mute" style="margin-top:6px">round ${esc(s.round)}</div>` : ""}</div>`).join("") : '<p class="empty">No samples yet. They appear after the first few rounds.</p>'}</div>
+  </div></section>` : ""}
+
+  <section class="band ${r.arch === "tiny-gpt" ? "band-panel" : ""}" aria-labelledby="recipe-h">
+    <div class="wrap">
+      <h2 id="recipe-h">Recipe</h2>
+      <p class="mute">The whole job, as your computer receives it. It's data, not code: an architecture from the built-in catalog, an approved dataset, and settings.</p>
+      <div class="grid-2">
+        <div class="table-wrap"><table>
+          <thead><tr><th colspan="2">Model</th></tr></thead>
+          <tbody>
+            <tr><td>Architecture</td><td class="mono">${esc(r.arch)}</td></tr>
+            <tr><td>Dataset</td><td><a href="/datasets.html#${encodeURIComponent(r.dataset || "")}">${esc(r.dataset)}</a></td></tr>
+            ${rows(cfg)}
+          </tbody></table></div>
+        <div class="table-wrap"><table>
+          <thead><tr><th colspan="2">Training settings</th></tr></thead>
+          <tbody>${rows(tr)}${j.task_credits != null ? `<tr><td>Credits per task</td><td>${H.credits(j.task_credits)}</td></tr>` : ""}</tbody></table></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="band" aria-labelledby="weights-h">
+    <div class="wrap grid-2">
+      <div>
+        <h2 id="weights-h">Weights</h2>
+        ${j.weights_url ? `<p>The current averaged weights, round ${H.num(j.round)}, as a safetensors file.</p>
+          <p><a class="btn btn-primary" href="${esc(j.weights_url)}" download>Download weights</a></p>
+          <p class="small">SHA-256<br><span class="hash">${esc(j.weights_sha || "–")}</span></p>` : '<p class="mute">Weights appear here once the first round is averaged.</p>'}
+      </div>
+      <div>
+        <h2>Review record</h2>
+        ${rv ? `<p><strong>${esc(rv.decision === "approve" ? "Approved" : rv.decision)}</strong> by ${esc(rv.by)}, ${esc(H.date(rv.at))}</p>${rv.notes ? `<p class="note">${esc(rv.notes)}</p>` : ""}` : '<p class="mute">Not reviewed yet.</p>'}
+      </div>
+    </div>
+  </section>
+
+  <section class="band band-panel" aria-labelledby="flag-h">
+    <div class="wrap">
+      <h2 id="flag-h">Flag this model</h2>
+      <p>If this model breaks the <a href="/rules.html">content rules</a>, tell a reviewer. You don't need an account. Three independent flags pause a training model until it's reviewed.</p>
+      <form id="flag" style="max-width:640px">
+        <div class="field"><label for="reason">What's wrong?</label><textarea id="reason" maxlength="600" required></textarea></div>
+        <button class="btn btn-danger" type="submit">Send flag</button>
+        <div id="flag-msg" aria-live="polite" style="margin-top:12px"></div>
+      </form>
+    </div>
+  </section>`;
+
+  // Loss chart, drawn at the svg's real width.
+  const svg = document.getElementById("chart");
+  const hist = (j.history || []).filter((h) => h.val_loss != null);
+  function draw() {
+    const W = svg.clientWidth || 600, Ht = svg.clientHeight || 260;
+    svg.setAttribute("viewBox", `0 0 ${W} ${Ht}`);
+    if (!hist.length) { svg.innerHTML = `<text x="${W / 2}" y="${Ht / 2}" text-anchor="middle">No rounds yet</text>`; return; }
+    const m = { l: 48, r: 14, t: 14, b: 44 };
+    const xs = hist.map((h) => h.round), ys = hist.map((h) => h.val_loss);
+    const x0 = 0, x1 = Math.max(1, ...xs);
+    let y0 = Math.min(...ys), y1 = Math.max(...ys);
+    if (y1 - y0 < 1e-6) { y0 -= 0.5; y1 += 0.5; }
+    const pad = (y1 - y0) * 0.1; y0 = Math.max(0, y0 - pad); y1 += pad;
+    const X = (v) => m.l + ((v - x0) / (x1 - x0)) * (W - m.l - m.r);
+    const Y = (v) => m.t + (1 - (v - y0) / (y1 - y0)) * (Ht - m.t - m.b);
+    let g = "";
+    for (let i = 0; i <= 4; i++) {
+      const v = y0 + ((y1 - y0) * i) / 4, y = Y(v);
+      g += `<line class="grid" x1="${m.l}" x2="${W - m.r}" y1="${y}" y2="${y}"/><text x="${m.l - 8}" y="${y + 4}" text-anchor="end">${v.toFixed(2)}</text>`;
+    }
+    const ticks = Math.max(2, Math.min(6, Math.floor((W - m.l) / 90)));
+    for (let i = 0; i <= ticks; i++) {
+      const v = Math.round(x0 + ((x1 - x0) * i) / ticks), x = X(v);
+      g += `<text x="${x}" y="${Ht - m.b + 18}" text-anchor="middle">${v}</text>`;
+    }
+    g += `<text x="${(m.l + W - m.r) / 2}" y="${Ht - 4}" text-anchor="middle">round</text>`;
+    const pts = hist.map((h) => `${X(h.round).toFixed(1)},${Y(h.val_loss).toFixed(1)}`);
+    const base = Ht - m.b;
+    if (hist.length > 1) {
+      g += `<path class="area" d="M${X(hist[0].round)},${base}L${pts.join("L")}L${X(hist[hist.length - 1].round)},${base}Z"/>`;
+      g += `<polyline class="line" points="${pts.join(" ")}"/>`;
+    }
+    const last = hist[hist.length - 1];
+    g += `<circle class="dot" cx="${X(last.round)}" cy="${Y(last.val_loss)}" r="4.5"/>`;
+    g += `<line class="axis" x1="${m.l}" x2="${W - m.r}" y1="${base}" y2="${base}"/>`;
+    svg.innerHTML = g;
+  }
+  draw();
+  if ("ResizeObserver" in window) new ResizeObserver(draw).observe(svg);
+
+  document.getElementById("flag").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const btn = e.target.querySelector("button"), msg = document.getElementById("flag-msg");
+    const reason = document.getElementById("reason").value.trim();
+    if (reason.length < 5) { msg.innerHTML = '<p class="alert">Say a little about what\'s wrong.</p>'; return; }
+    btn.disabled = true;
+    try {
+      await H.api("/api/flag", { json: { target: j.id, reason } });
+      e.target.querySelector(".field").remove(); btn.remove();
+      msg.innerHTML = '<p class="ok-msg">Thanks. A reviewer will look at it.</p>';
+    } catch (err) { msg.innerHTML = `<p class="alert">${esc(err.message)}</p>`; btn.disabled = false; }
+  });
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.downloads/
+server/.data/
+node_modules/
+.DS_Store
+*.egg-info/
+build/
+dist/
+worker/hive_worker/pinned.json
+.env*
+HANDOFF.md

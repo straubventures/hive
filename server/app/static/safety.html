@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Safety · Hive</title>
+<meta name="description" content="How Hive makes sure the network can never harm a member's computer, and why nobody can use your key.">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 1.6 21 6.8v10.4l-9 5.2-9-5.2V6.8z' fill='%23ffc21a' stroke='%2316130f' stroke-width='2' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/css/fonts.css">
+<link rel="stylesheet" href="/css/site.css">
+</head>
+<body>
+<a class="sr" href="#main">Skip to content</a>
+<header class="site-head">
+  <div class="wrap">
+    <a class="wordmark" href="/" aria-label="Hive home"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 1.6 21 6.8v10.4l-9 5.2-9-5.2V6.8z" fill="#ffc21a" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg><span>Hive</span></a>
+    <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav">Menu</button>
+    <nav class="site-nav" id="site-nav" aria-label="Main">
+      <a href="/models.html">Models</a>
+      <a href="/datasets.html">Datasets</a>
+      <a href="/ledger.html">Ledger</a>
+      <a href="/credits.html">Credits</a>
+      <a href="/safety.html">Safety</a>
+      <a href="/privacy.html">Privacy</a>
+      <a class="btn btn-tab" href="/contribute.html">Help in this tab</a>
+      <a class="btn btn-primary" href="/download.html">Download</a>
+    </nav>
+  </div>
+</header>
+<main id="main">
+<section class="page-head">
+  <div class="wrap">
+    <h1>The network can never harm your computer</h1>
+    <p>Guarantees enforced by design, not by policy. Your computer receives data, never code. It runs a fixed, open-source trainer that only accepts a recipe: which approved architecture, which approved public dataset, which settings.</p>
+  </div>
+</section>
+
+<section class="band" aria-labelledby="g-h">
+  <div class="wrap">
+    <h2 id="g-h">Safety guarantees</h2>
+    <div class="table-wrap wide">
+      <table>
+        <thead><tr><th>Risk</th><th>How it's prevented</th></tr></thead>
+        <tbody>
+          <tr><td>Running malicious code</td><td>The network sends data, never code. Recipes are JSON checked against a strict schema; architectures come from a short catalog built into the open-source worker. No pickle files, no plugins, no shell.</td></tr>
+          <tr><td>Poisoned model files</td><td>Weights travel only as safetensors, a format that can't carry code, checked against a SHA-256 hash the server signed.</td></tr>
+          <tr><td>Touching your files</td><td>The trainer reads and writes only its own cache folder, with a disk cap you set, and has no network access. Optional Docker mode adds an OS-level sandbox with no access to your home folder.</td></tr>
+          <tr><td>Slowing your computer</td><td>Hard caps on threads, memory and GPU share. Pauses within seconds when you use the machine, on battery, or when the CPU runs hot. One-click stop, always.</td></tr>
+          <tr><td>Network abuse</td><td>The worker only talks to the Hive server over HTTPS. It never opens a port or accepts incoming connections.</td></tr>
+          <tr><td>Impostor server</td><td>Every recipe is signed by the server's key, which is pinned in the worker. Unsigned work is refused.</td></tr>
+          <tr><td>Bad actors faking work for credits</td><td>Every update is tested on data the model never trained on, and checked for the size real training produces. Updates that make the model worse earn nothing, and repeated bad work pauses that key for 6 hours.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<section class="band band-panel" aria-labelledby="key-h">
+  <div class="wrap side">
+    <div>
+      <h2 id="key-h">Can someone just paste in my key?</h2>
+      <p>No, because the key they can see isn't the key that matters.</p>
+    </div>
+    <div>
+      <p>Every member has keys that come in pairs. The <strong>public key</strong> is like an account number: it shows up as your member id and fingerprint in the ledger, anyone can see it, and copying it gets them nothing. The <strong>private key</strong> is like the pen that makes your signature: it's created on your computer, saved only there, and <strong>never sent to the server or anyone else</strong>.</p>
+      <p>Every request (ask for work, submit an update, spend credits on a model) is signed with your private key, and the server checks the signature against your public key. Someone who types your public key into a request can't produce a matching signature, so the server rejects it.</p>
+      <p>Hive uses <strong>hybrid post-quantum signatures</strong> (ML-DSA-65, the NIST FIPS 204 standard, plus Ed25519). Both must verify, so an attacker would have to break both.</p>
+      <div class="table-wrap wide" style="margin-top:18px">
+        <table>
+          <thead><tr><th>Attack</th><th>What stops it</th></tr></thead>
+          <tbody>
+            <tr><td>Put someone's public key in a request</td><td>No valid signature without their private key</td></tr>
+            <tr><td>Copy one of their real signed requests and send it again</td><td>Each signature covers the exact time, path and content; the server refuses anything older than 5 minutes or already seen</td></tr>
+            <tr><td>Take their request and change the body (for example, to spend more)</td><td>The signature covers the body, so any change breaks it</td></tr>
+            <tr><td>Steal a task assigned to them</td><td>Tasks are bound to the key that leased them; submissions from another key are refused</td></tr>
+            <tr><td>Steal the private key file itself</td><td>The real risk, same as a password file. It sits in your own user folder with owner-only permissions (app) or as a non-exportable browser key (tab). Keep a backup; don't share it</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band" aria-labelledby="limits-h">
+  <div class="wrap side">
+    <div><h2 id="limits-h">Honest limits</h2></div>
+    <div>
+      <p>Home computers over home internet are good at small models: language models up to roughly 50 to 150 million parameters, image classifiers, and fine-tuning small open models. They won't train a ChatGPT-class model.</p>
+      <p>No system can prove a volunteer didn't tamper with their own copy of the worker. Verification makes cheating pointless rather than impossible.</p>
+      <p>The worker is open source, so anyone can confirm it does only what it claims. <a href="/download.html">Get the app</a> · <a href="/privacy.html">What we store</a> · <a href="/rules.html">Content rules</a></p>
+    </div>
+  </div>
+</section>
+</main>
+<footer class="site-foot">
+  <div class="wrap">
+    <nav aria-label="Footer">
+      <a href="/rules.html">Rules</a>
+      <a href="/privacy.html">Privacy</a>
+      <a href="/safety.html">Safety</a>
+      <a href="/credits.html">Credits</a>
+      <a class="small" href="/admin.html">Admin</a>
+    </nav>
+    <p>Open source · No accounts · No tracking</p>
+  </div>
+</footer>
+<script src="/js/site.js"></script>
+</body>
+</html>

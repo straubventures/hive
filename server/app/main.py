@@ -1,0 +1,852 @@
+"""Hive server: public registry, anonymous credit ledger, review queue and
+training coordinator. Request logging is disabled; no IPs are read or stored."""
+import asyncio, json, os, re, secrets, time
+from pathlib import Path
+from fastapi import FastAPI, Request, HTTPException, Header
+from fastapi.responses import Response, FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from hive_core import recipes, signing
+from hive_core.signing import sha256, fingerprint
+from . import screen
+from .store import from_env
+from .coordinator import Coordinator
+from .events import Outbox
+
+ROOT = Path(__file__).resolve().parent
+if os.environ.get("HIVE_BUCKET") and not (os.environ.get("HIVE_ADMIN_TOKEN") and os.environ.get("HIVE_SERVER_KEY")):
+    raise SystemExit("production needs HIVE_ADMIN_TOKEN and HIVE_SERVER_KEY secrets")
+ADMIN_TOKEN = os.environ.get("HIVE_ADMIN_TOKEN", "dev-admin")
+FIRST_WORK_BONUS = 50.0
+BONUS_AFTER = 1
+# Referrals: when someone you invited has done REFERRAL_AFTER credits of accepted
+# work (about an hour of a laptop), you both get REFERRAL_BONUS. Like the welcome
+# bonus it only funds your own model. Capped so it can't be farmed.
+REFERRAL_BONUS = 100.0
+REFERRAL_AFTER = 60.0
+REFERRAL_CAP = 10
+STAKE_PER_PROPOSAL = 0  # proposals reserve their full cost instead
+
+store, blobs = from_env()
+_key_hex = os.environ.get("HIVE_SERVER_KEY")
+if not _key_hex:
+    meta = store.get("meta", "server_key")
+    if not meta or len(meta["hex"]) != 128:  # dev only; production passes the key as a secret
+        meta = store.put("meta", "server_key", {"hex": signing.Identity.generate().raw.hex()})
+    _key_hex = meta["hex"]
+SERVER_KEY = signing.Identity(bytes.fromhex(_key_hex))
+SERVER_PUB = SERVER_KEY.bundle
+
+app = FastAPI(title="Hive", docs_url="/api/docs", redoc_url=None)
+_seen_sigs: dict[str, float] = {}
+_rate: dict[str, list[float]] = {}
+_last_seen: dict[str, float] = {}  # memory only, never persisted
+
+
+def now():
+    return int(time.time())
+
+
+outbox = Outbox(store)
+
+
+def ledger(pub, amount, reason, ref=None, dedup=None):
+    """Move credits exactly once. `dedup` names the real-world cause (a task id, a
+    proposal id, a client idempotency key); applying the same cause twice does nothing."""
+    dedup = dedup or f"{reason}:{ref}:{secrets.token_hex(8)}"
+    if not outbox.emit("credits", pub, {"who": fingerprint(pub), "amount": amount, "reason": reason, "ref": ref}, dedup):
+        return False
+    w = store.get("workers", pub) or new_worker(pub)
+    w["credits"] = round(w.get("credits", 0) + amount, 3)
+    if reason == "work":
+        w["accepted"] = w.get("accepted", 0) + 1
+        w["work_credits"] = round(w.get("work_credits", 0) + amount, 3)
+        if w["accepted"] == BONUS_AFTER and not w.get("bonus"):
+            w["bonus"] = True
+            w["credits"] = round(w["credits"] + FIRST_WORK_BONUS, 3)
+            w["bonus_locked"] = FIRST_WORK_BONUS  # spendable on your own model, not donatable
+            _entry(pub, FIRST_WORK_BONUS, "welcome bonus (your computer started helping)", None)
+    store.put("workers", pub, w)
+    _entry(pub, amount, reason, ref)
+    if reason == "work" and w.get("ref_by") and w.get("work_credits", 0) >= REFERRAL_AFTER:
+        _pay_referral(pub, w)
+    return True
+
+
+def ref_code(pub):
+    return sha256(("ref:" + pub).encode())[:10]
+
+
+def _locked_bonus(pub, amount, reason, dedup):
+    if ledger(pub, amount, reason, None, dedup=dedup):
+        w = store.get("workers", pub)
+        w["bonus_locked"] = round(w.get("bonus_locked", 0) + amount, 3)
+        store.put("workers", pub, w)
+
+
+def _pay_referral(pub, w):
+    """Pay both sides once, then forget who invited whom (no lasting link between members)."""
+    inviter = w.pop("ref_by")
+    store.put("workers", pub, w)
+    iv = store.get("workers", inviter)
+    if not iv or iv.get("referrals", 0) >= REFERRAL_CAP:
+        return
+    iv["referrals"] = iv.get("referrals", 0) + 1
+    store.put("workers", inviter, iv)
+    _locked_bonus(pub, REFERRAL_BONUS, "referral bonus (you joined through a friend)", f"referral:{pub}")
+    _locked_bonus(inviter, REFERRAL_BONUS, "referral bonus (a friend you invited started helping)", f"referral-by:{pub}")
+
+
+def _entry(pub, amount, reason, ref):
+    eid = f"{now():012d}-{secrets.token_hex(4)}"
+    store.put("ledger", eid, {"id": eid, "t": now(), "who": fingerprint(pub), "amount": amount, "reason": reason, "ref": ref})
+
+
+def new_worker(pub):
+    return {"id": pub, "fp": fingerprint(pub), "joined": time.strftime("%Y-%m"), "credits": 0.0, "accepted": 0,
+            "rejected": 0, "offer": None}
+
+
+coord = Coordinator(store, blobs, ledger)
+
+
+# ---------------- auth ----------------
+async def signed(req: Request) -> tuple[str, bytes]:
+    body = await req.body()
+    bundle, ts, sig = req.headers.get("x-hive-key"), req.headers.get("x-hive-ts"), req.headers.get("x-hive-sig")
+    if not (bundle and ts and sig):
+        raise HTTPException(401, "missing signature")
+    if abs(time.time() - int(ts)) > 300:
+        raise HTTPException(401, "clock skew too large; check your computer's time")
+    if sig in _seen_sigs:
+        raise HTTPException(401, "replayed request")
+    if not signing.verify(bundle, signing.auth_message(req.method, req.url.path, int(ts), body), sig):
+        raise HTTPException(401, "bad signature")
+    pub = signing.key_id(bundle)  # member id = hash of both public keys
+    _seen_sigs[sig] = time.time()
+    hits = [t for t in _rate.get(pub, []) if t > time.time() - 60]
+    if len(hits) > 60:
+        raise HTTPException(429, "slow down")
+    _rate[pub] = hits + [time.time()]
+    _last_seen[pub] = time.time()
+    return pub, body
+
+
+def admin_id(auth: str | None):
+    tok = (auth or "").removeprefix("Bearer ").strip()
+    return "admin-" + sha256(tok.encode())[:32] if tok else None
+
+
+def passed_screening(kind, item) -> bool:
+    """Admins (other than the owner) may only decide on items the automated checks passed cleanly."""
+    if not item or item.get("status") != "review":
+        return False
+    scr = item.get("screen")
+    if kind == "dataset":
+        return bool(scr) and all(x.get("ok") for x in scr)
+    return isinstance(scr, dict) and not scr.get("blocked") and not scr.get("warnings")
+
+
+def admin(auth: str | None, owner_only=False) -> str:
+    """Owner token comes from the environment; other admins get tokens the owner issues.
+    Only a hash of each admin token is stored."""
+    tok = (auth or "").removeprefix("Bearer ").strip()
+    if tok and secrets.compare_digest(tok, ADMIN_TOKEN):
+        return "owner"
+    if not owner_only and tok:
+        a = store.get("meta", "admin-" + sha256(tok.encode())[:32])
+        if a:
+            return a["name"]
+    raise HTTPException(401, "admin only")
+
+
+@app.get("/api/admin/me")
+def admin_me(authorization: str | None = Header(None)):
+    who = admin(authorization)
+    return {"name": who, "owner": who == "owner"}
+
+
+def _admins():
+    return [m for m in store.all("meta") if m.get("kind") == "admin"]
+
+
+@app.get("/api/admin/admins")
+def list_admins(authorization: str | None = Header(None)):
+    who = admin(authorization)
+    me = "owner" if who == "owner" else admin_id(authorization)
+    return [{"id": m["id"], "name": m["name"], "added": m["added"], "remove_votes": len(m.get("remove_votes", [])),
+             "voters_needed": _removal_needed(m["id"]), "my_vote": me in m.get("remove_votes", []), "me": m["id"] == me}
+            for m in _admins()]
+
+
+def _removal_needed(aid):
+    """Majority of everyone else on the admin team (the owner counts as one)."""
+    others = 1 + sum(1 for m in _admins() if m["id"] != aid)
+    return others // 2 + 1
+
+
+@app.post("/api/admin/admins/{aid}/vote-remove")
+async def vote_remove(aid: str, req: Request, authorization: str | None = Header(None)):
+    """Any admin can vote to remove another; a majority of the rest removes them. Votes can be withdrawn."""
+    who = admin(authorization)
+    me = "owner" if who == "owner" else admin_id(authorization)
+    m = store.get("meta", aid)
+    if not m or m.get("kind") != "admin":
+        raise HTTPException(404, "no such admin")
+    if me == aid:
+        raise HTTPException(400, "you can't vote on yourself; ask the owner to remove you")
+    votes = set(m.get("remove_votes", []))
+    (votes.add if (await req.json()).get("remove", True) else votes.discard)(me)
+    votes &= {"owner"} | {a["id"] for a in _admins()}  # removed admins' votes stop counting
+    if len(votes) >= _removal_needed(aid):
+        store.delete("meta", aid)
+        for other in _admins():  # their own votes on others go too
+            if aid in other.get("remove_votes", []):
+                other["remove_votes"].remove(aid); store.put("meta", other["id"], other)
+        return {"removed": True}
+    m["remove_votes"] = sorted(votes)
+    store.put("meta", aid, m)
+    return {"removed": False, "votes": len(votes), "needed": _removal_needed(aid)}
+
+
+@app.post("/api/admin/admins")
+async def add_admin(req: Request, authorization: str | None = Header(None)):
+    admin(authorization, owner_only=True)
+    name = clean((await req.json()).get("name"), 40)
+    if len(name) < 2:
+        raise HTTPException(400, "give the admin a name")
+    tok = secrets.token_urlsafe(24)
+    aid = "admin-" + sha256(tok.encode())[:32]
+    store.put("meta", aid, {"id": aid, "kind": "admin", "name": name, "added": now()})
+    return {"id": aid, "name": name, "token": tok}
+
+
+@app.delete("/api/admin/admins/{aid}")
+def remove_admin(aid: str, authorization: str | None = Header(None)):
+    admin(authorization, owner_only=True)
+    if aid.startswith("admin-"):
+        store.delete("meta", aid)
+    return {"ok": True}
+
+
+def pub_job(j, full=False):
+    keys = ["id", "title", "purpose", "status", "kind", "round", "recipe", "created", "started", "finished",
+            "accepted", "compute_flops", "proposer", "review", "escrow", "cost", "donated", "votes"]
+    out = {k: j.get(k) for k in keys}
+    out["params"] = recipes.param_count(j["recipe"])
+    out["memory_mb"] = recipes.memory_mb(j["recipe"])
+    out["contributors"] = len(j.get("contributors", {}))
+    h = j.get("history", [])
+    out["val_loss"] = h[-1]["val_loss"] if h else None
+    if full:
+        out["history"] = h
+        out["samples"] = j.get("samples", [])
+        out["weights_sha"] = j.get("weights_sha")
+        out["weights_url"] = f"/api/jobs/{j['id']}/weights" if j.get("weights_blob") else None
+        out["task_credits"] = recipes.task_credits(j["recipe"])
+    return out
+
+
+def pub_dataset(d):
+    return {k: d.get(k) for k in ["id", "name", "kind", "description", "source_url", "license", "status", "review",
+                                  "screen", "size", "notice_until", "created", "proposer"]} | {
+        "shards": [{"sha256": s["sha256"], "size": s["size"]} for s in d.get("shards", [])],
+        "val_shard": {"sha256": d["val_shard"]["sha256"]} if d.get("val_shard") else None}
+
+
+# ---------------- public ----------------
+@app.get("/api/stats")
+def stats():
+    jobs = store.all("jobs")
+    flops = sum(j.get("compute_flops", 0) for j in jobs)
+    return {"online": len([t for t in _last_seen.values() if t > time.time() - 300]),
+            "members": len(store.all("workers")), "training": sum(j["status"] == "running" for j in jobs),
+            "finished": sum(j["status"] == "done" for j in jobs), "updates": sum(j.get("accepted", 0) for j in jobs),
+            "pflops": round(flops / 1e15, 2), "datasets": sum(d["status"] == "approved" for d in store.all("datasets")),
+            "commons_donated": (store.get("meta", "commons") or {}).get("donated", 0), "server_key": SERVER_PUB}
+
+
+@app.get("/api/catalog")
+def catalog():
+    return {"archs": recipes.LIMITS, "data_kind": recipes.DATA_KIND, "train": recipes.TRAIN_LIMITS,
+            "max_params": recipes.MAX_PARAMS, "flops_per_credit": recipes.FLOPS_PER_CREDIT,
+            "datasets": [pub_dataset(d) for d in store.all("datasets") if d["status"] == "approved"]}
+
+
+@app.post("/api/estimate")
+async def estimate(req: Request):
+    try:
+        r = recipes.validate(await req.json())
+    except recipes.RecipeError as e:
+        raise HTTPException(400, str(e))
+    return {"recipe": r, "params": recipes.param_count(r), "memory_mb": recipes.memory_mb(r),
+            "task_credits": recipes.task_credits(r), "cost": recipes.job_cost(r)}
+
+
+@app.get("/api/jobs")
+def jobs():
+    js = [pub_job(j) for j in store.all("jobs") if j["status"] not in ("rejected",)]
+    order = {"running": 0, "review": 1, "paused": 2, "done": 3, "flagged": 4}
+    return sorted(js, key=lambda j: (order.get(j["status"], 9), -(j.get("created") or 0)))
+
+
+@app.get("/api/jobs/{jid}")
+def job(jid: str):
+    j = store.get("jobs", jid)
+    if not j:
+        raise HTTPException(404)
+    return pub_job(j, full=True)
+
+
+@app.get("/api/jobs/{jid}/weights")
+def job_weights(jid: str):
+    j = store.get("jobs", jid)
+    if not j or not j.get("weights_blob"):
+        raise HTTPException(404)
+    return Response(blobs.get(j["weights_blob"]), media_type="application/octet-stream", headers={
+        "Content-Disposition": f'attachment; filename="{jid}-round{j["round"]}.safetensors"'})
+
+
+@app.get("/api/datasets")
+def datasets():
+    return [pub_dataset(d) for d in store.all("datasets")]
+
+
+@app.get("/api/datasets/{did}")
+def dataset(did: str):
+    d = store.get("datasets", did)
+    if not d:
+        raise HTTPException(404)
+    return pub_dataset(d)
+
+
+@app.get("/api/ledger")
+def get_ledger(limit: int = 100, who: str | None = None):
+    es = sorted(store.all("ledger"), key=lambda e: e["id"], reverse=True)
+    if who:
+        es = [e for e in es if e["who"] == who]
+    return es[:min(limit, 500)]
+
+
+@app.get("/api/requests")
+def get_requests():
+    return [{k: r.get(k) for k in ["id", "kind", "name", "source_url", "license", "description", "status", "created",
+                                    "screen", "review"]} for r in store.all("requests")]
+
+
+@app.get("/api/whoami/{pub}")
+def whoami(pub: str):
+    """Everything the server stores about a key. It is all public anyway."""
+    w = store.get("workers", pub)
+    if not w:
+        raise HTTPException(404, "nothing stored for this key")
+    fp = fingerprint(pub)
+    return {"stored_record": w, "ledger": get_ledger(500, fp),
+            "proposed": [pub_job(j) for j in store.all("jobs") if j.get("proposer") == fp]}
+
+
+@app.get("/api/server-key")
+def server_key():
+    return {"bundle": SERVER_PUB, "scheme": "hybrid ML-DSA-65 + Ed25519"}
+
+
+BLOB_RE = re.compile(r"^(jobs|datasets)/[A-Za-z0-9_\-]+/[A-Za-z0-9_\-.]+$")
+
+
+@app.get("/api/blob/{name:path}")
+def blob(name: str):
+    if not BLOB_RE.match(name) or ".." in name:
+        raise HTTPException(404)
+    data = blobs.get(name)
+    if data is None:
+        raise HTTPException(404)
+    return Response(data, media_type="application/octet-stream", headers={"Cache-Control": "public, max-age=31536000, immutable"})
+
+
+# ---------------- worker ----------------
+def round_offer(o: dict) -> dict:
+    """Keep only coarse, rounded capacity. No model names, serials or hostnames."""
+    def num(k, step, hi):
+        try:
+            return max(0, min(hi, round(float(o.get(k, 0)) / step) * step))
+        except (TypeError, ValueError):
+            return 0
+    return {"cores": int(num("cores", 1, 256)), "ram_gb": num("ram_gb", 1, 1024), "gpu": bool(o.get("gpu")),
+            "vram_gb": num("vram_gb", 1, 256) if o.get("gpu") else 0, "disk_gb": num("disk_gb", 1, 1000)}
+
+
+@app.post("/api/worker/hello")
+async def hello(req: Request):
+    pub, body = await signed(req)
+    o = json.loads(body or b"{}")
+    w = store.get("workers", pub) or new_worker(pub)
+    w["offer"] = round_offer(o.get("offer", {}))
+    code = ref_code(pub)
+    if not w.get("ref_listed"):
+        store.put("refs", code, {"pub": pub})
+        w["ref_listed"] = True
+    ref = o.get("ref")
+    if (isinstance(ref, str) and re.fullmatch(r"[0-9a-f]{10}", ref) and ref != code and not w.get("accepted")
+            and not w.get("ref_by") and not w.get("ref_checked")):
+        m = store.get("refs", ref)
+        if m and m["pub"] != pub:
+            w["ref_by"] = m["pub"]
+    w["ref_checked"] = True  # an invite only counts if it's there from the very first visit
+    store.put("workers", pub, w)
+    return {"fp": w["fp"], "credits": w["credits"], "server_key": SERVER_PUB, "accepted": w.get("accepted", 0),
+            "ref_code": code, "referrals": w.get("referrals", 0), "referral_cap": REFERRAL_CAP,
+            "referral_bonus": REFERRAL_BONUS, "invited_progress": round(min(1, w.get("work_credits", 0) / REFERRAL_AFTER), 3) if w.get("ref_by") else None}
+
+
+COOLDOWN_S = 6 * 3600
+
+
+@app.post("/api/worker/task")
+async def task(req: Request):
+    pub, body = await signed(req)
+    o = json.loads(body or b"{}")
+    w = store.get("workers", pub) or {}
+    if w.get("cooldown_until", 0) > now():
+        return {"task": None, "retry_in": 600, "reason": "too many rejected updates recently; work resumes later"}
+    ram_mb = float(o.get("ram_gb", 2)) * 1024
+    archs = [a for a in o.get("archs", []) if a in recipes.LIMITS] or None
+    j = coord.pick_job(ram_mb, exclude=set(o.get("skip_jobs", [])), archs=archs)
+    if not j:
+        return {"task": None, "retry_in": 60}
+    t = json.dumps(coord.lease(j, pub))
+    return {"task": t, "sig": SERVER_KEY.sign(t.encode())}
+
+
+@app.post("/api/worker/submit/{tid}")
+async def submit(tid: str, req: Request):
+    pub, body = await signed(req)
+    try:
+        meta = json.loads(req.headers.get("x-hive-meta", "{}"))
+    except ValueError:
+        meta = {}
+    prev = store.get("idem", f"task-{tid}")
+    if prev and prev["pub"] == pub:  # a retried upload gets the original verdict, never paid twice
+        w = store.get("workers", pub) or {}
+        return prev["resp"] | {"balance": w.get("credits", 0)}
+    ok, reason, credits = await asyncio.to_thread(coord.submit, tid, pub, body, meta)
+    if "unknown or expired" not in reason:
+        store.put("idem", f"task-{tid}", {"t": now(), "pub": pub, "resp": {"accepted": ok, "reason": reason, "credits": credits}})
+    if not ok and "no penalty" not in reason:
+        w = store.get("workers", pub) or new_worker(pub)
+        w["rejected"] = w.get("rejected", 0) + 1
+        w["recent"] = (w.get("recent", []) + [0])[-20:]
+        if w["recent"].count(0) >= 5 and w["recent"].count(0) > len(w["recent"]) / 2:
+            w["cooldown_until"] = now() + COOLDOWN_S  # mostly-bad recent work: pause assignments
+            w["recent"] = []
+        store.put("workers", pub, w)
+    elif ok:
+        w = store.get("workers", pub)
+        w["recent"] = (w.get("recent", []) + [1])[-20:]
+        store.put("workers", pub, w)
+    w = store.get("workers", pub) or {}
+    return {"accepted": ok, "reason": reason, "credits": credits, "balance": w.get("credits", 0)}
+
+
+# ---------------- member actions (signed) ----------------
+def idem_get(pub, path, o):
+    """Client idempotency: the same signed `idem` key returns the first response."""
+    k = o.get("idem")
+    if not isinstance(k, str) or not 8 <= len(k) <= 64:
+        return None, None
+    key = "i-" + sha256(f"{pub}:{path}:{k}".encode())[:40]
+    hit = store.get("idem", key)
+    return key, (hit["resp"] if hit else None)
+
+
+def idem_put(key, resp):
+    if key:
+        store.put("idem", key, {"t": now(), "resp": resp})
+    return resp
+
+
+def clean(s, n):
+    return re.sub(r"[\x00-\x1f<>]", "", str(s or ""))[:n].strip()
+
+
+@app.post("/api/propose/model")
+async def propose_model(req: Request):
+    pub, body = await signed(req)
+    o = json.loads(body)
+    ikey, cached = idem_get(pub, "/api/propose/model", o)
+    if cached is not None:
+        return cached
+    title, purpose = clean(o.get("title"), 80), clean(o.get("purpose"), 1200)
+    if len(title) < 4 or len(purpose) < 40:
+        raise HTTPException(400, "give a title and a research purpose of at least 40 characters")
+    try:
+        r = recipes.validate(o.get("recipe"))
+    except recipes.RecipeError as e:
+        raise HTTPException(400, str(e))
+    d = store.get("datasets", r["dataset"])
+    if not d or d["status"] != "approved":
+        raise HTTPException(400, "dataset is not in the approved catalog")
+    if recipes.DATA_KIND[r["arch"]] != d["kind"]:
+        raise HTTPException(400, f"{r['arch']} needs a {recipes.DATA_KIND[r['arch']]} dataset")
+    scr = screen.screen_text(title, purpose)
+    if scr["blocked"]:
+        raise HTTPException(400, f"blocked by content rules: {', '.join(scr['blocked'])}")
+    cost = recipes.job_cost(r)
+    w = store.get("workers", pub)
+    if not w or w["credits"] < cost:
+        raise HTTPException(402, f"this model costs {cost} credits; you have {w['credits'] if w else 0}")
+    jid = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:40] + "-" + secrets.token_hex(2)
+    ledger(pub, -cost, "reserved for model proposal", jid, dedup=f"reserve:{jid}")
+    w = store.get("workers", pub); w["bonus_locked"] = 0; store.put("workers", pub, w)
+    job = {"id": jid, "title": title, "purpose": purpose, "recipe": r, "status": "review", "kind": "member",
+           "proposer": fingerprint(pub), "proposer_pub": pub, "cost": cost, "escrow": cost, "created": now(),
+           "screen": scr, "round": 0, "history": []}
+    store.put("jobs", jid, job)
+    return idem_put(ikey, pub_job(job))
+
+
+@app.post("/api/propose/dataset")
+async def propose_dataset(req: Request):
+    pub, body = await signed(req)
+    o = json.loads(body)
+    ikey, cached = idem_get(pub, "/api/propose/dataset", o)
+    if cached is not None:
+        return cached
+    rec = {k: clean(o.get(k), 1500 if k == "description" else 300) for k in ["name", "source_url", "license", "description", "kind"]}
+    if rec["kind"] not in ("text", "image") or len(rec["name"]) < 3 or not rec["source_url"].startswith("https://"):
+        raise HTTPException(400, "need a name, kind (text/image) and an https source link")
+    scr = screen.screen_text(*rec.values())
+    rid = f"req-{secrets.token_hex(4)}"
+    rec.update(id=rid, status="blocked" if scr["blocked"] else "review", screen=scr, created=now(),
+               proposer=fingerprint(pub))
+    store.put("requests", rid, rec)
+    return idem_put(ikey, rec)
+
+
+@app.post("/api/donate")
+async def donate(req: Request):
+    """Give credits to a model in training (extends its budget) or to Hive Commons."""
+    pub, body = await signed(req)
+    o = json.loads(body)
+    ikey, cached = idem_get(pub, "/api/donate", o)
+    if cached is not None:
+        return cached
+    try:
+        amount = round(float(o.get("amount", 0)), 3)
+    except (TypeError, ValueError):
+        raise HTTPException(400, "amount must be a number")
+    target = clean(o.get("target") or "commons", 80)
+    w = store.get("workers", pub)
+    free = round((w["credits"] - w.get("bonus_locked", 0)) if w else 0, 3)
+    if amount <= 0 or free < amount:
+        raise HTTPException(400, f"you can donate up to {max(free, 0)} credits (the starting bonus can only fund your own model)")
+    j = None
+    if target != "commons":
+        j = store.get("jobs", target)
+        if not j or j["status"] not in ("running", "review", "paused"):
+            raise HTTPException(404, "that model isn't accepting donations")
+    ledger(pub, -amount, "donation", target, dedup=f"donate:{ikey or secrets.token_hex(8)}")
+    if j and j.get("kind") == "member":
+        j["escrow"] = round(j.get("escrow", 0) + amount, 3)
+    if j:
+        j["donated"] = round(j.get("donated", 0) + amount, 3)
+        store.put("jobs", j["id"], j)
+    m = store.get("meta", "commons") or {"donated": 0}
+    if not j:
+        m["donated"] = round(m["donated"] + amount, 3)
+        store.put("meta", "commons", m)
+    return idem_put(ikey, {"ok": True, "balance": store.get("workers", pub)["credits"]})
+
+
+@app.post("/api/vote")
+async def vote(req: Request):
+    """One vote per contributing member per Hive Commons model; more votes = trained sooner."""
+    pub, body = await signed(req)
+    o = json.loads(body)
+    ikey, cached = idem_get(pub, "/api/vote", o)
+    if cached is not None:
+        return cached
+    jid = clean(o.get("job"), 80)
+    w = store.get("workers", pub)
+    if not w or w.get("accepted", 0) < 1:
+        raise HTTPException(403, "votes come from members whose computer has helped at least once")
+    j = store.get("jobs", jid)
+    if not j or j.get("kind") != "commons" or j["status"] not in ("running", "review", "paused"):
+        raise HTTPException(404, "only Hive Commons models take votes")
+    voters = set(j.get("voters", []))
+    if pub in voters:
+        voters.discard(pub)
+    else:
+        voters.add(pub)
+    j["voters"], j["votes"] = sorted(voters), len(voters)
+    store.put("jobs", jid, j)
+    return idem_put(ikey, {"votes": j["votes"], "voted": pub in voters})
+
+
+@app.get("/api/config")
+def site_config():
+    """Public site settings (e.g. the money-donation link, once the owner sets one)."""
+    m = store.get("meta", "site") or {}
+    return {"support_url": m.get("support_url") or os.environ.get("HIVE_SUPPORT_URL")}
+
+
+@app.post("/api/admin/site")
+async def admin_site(req: Request, authorization: str | None = Header(None)):
+    admin(authorization, owner_only=True)
+    o = await req.json()
+    url = clean(o.get("support_url"), 300)
+    if url and not url.startswith("https://"):
+        raise HTTPException(400, "support link must start with https://")
+    store.put("meta", "site", {"support_url": url or None})
+    return {"support_url": url or None}
+
+
+@app.post("/api/flag")
+async def flag(req: Request):
+    o = await req.json()
+    target = clean(o.get("target"), 80)
+    if not (store.get("jobs", target) or store.get("datasets", target)):
+        raise HTTPException(404, "nothing to flag")
+    fid = f"flag-{secrets.token_hex(4)}"
+    store.put("flags", fid, {"id": fid, "target": target, "reason": clean(o.get("reason"), 600), "t": now(), "status": "open"})
+    j = store.get("jobs", target)
+    if j and j["status"] == "running":
+        flags = [f for f in store.all("flags") if f["target"] == target and f["status"] == "open"]
+        if len(flags) >= 3:  # three independent flags pause a job until reviewed
+            j["status"] = "flagged"
+            store.put("jobs", target, j)
+    return {"ok": True}
+
+
+@app.post("/api/me/forget")
+async def forget(req: Request):
+    """Delete the stored record for a key. Ledger lines stay (they keep totals honest) but are already anonymous."""
+    pub, _ = await signed(req)
+    store.delete("workers", pub)
+    store.delete("refs", ref_code(pub))
+    return {"ok": True}
+
+
+# ---------------- admin ----------------
+@app.get("/api/admin/queue")
+def queue(authorization: str | None = Header(None)):
+    owner = admin(authorization) == "owner"
+    ok = lambda k, x: owner or passed_screening(k, x)
+    return {"jobs": [pub_job(j) | {"screen": j.get("screen")} for j in store.all("jobs")
+                     if j["status"] in ("review", "flagged") and ok("job", j)],
+            "requests": [r for r in store.all("requests") if r["status"] == "review" and ok("request", r)],
+            "datasets": [pub_dataset(d) for d in store.all("datasets") if d["status"] in ("review", "notice") and ok("dataset", d)],
+            "flags": [f for f in store.all("flags") if f["status"] == "open"] if owner else [],
+            "owner": owner}
+
+
+@app.post("/api/admin/review")
+async def review(req: Request, authorization: str | None = Header(None)):
+    who = admin(authorization)
+    o = await req.json()
+    kind, id_, decision, notes = o.get("kind"), o.get("id"), o.get("decision"), clean(o.get("notes"), 600)
+    if who != "owner":
+        item = store.get({"job": "jobs", "dataset": "datasets", "request": "requests"}.get(kind, "none"), id_) if kind in ("job", "dataset", "request") else None
+        if decision not in ("approve", "reject") or not passed_screening(kind, item):
+            raise HTTPException(403, "admins can approve or reject only items that passed the automated checks; the owner handles the rest")
+    rv = {"decision": decision, "notes": notes, "at": now(), "by": "Hive owner" if who == "owner" else f"Reviewer {who}"}
+    if kind == "job":
+        j = store.get("jobs", id_)
+        if not j:
+            raise HTTPException(404)
+        j["review"] = rv
+        if decision == "approve":
+            await asyncio.to_thread(coord.start_job, j)
+        elif decision == "pause":
+            j["status"] = "paused"; store.put("jobs", id_, j)
+        elif decision == "resume":
+            j["status"] = "running"; store.put("jobs", id_, j)
+        else:
+            j["status"] = "rejected"
+            if j.get("kind") == "member" and j.get("escrow", 0) > 0:
+                ledger(j["proposer_pub"], j["escrow"], "refund", id_, dedup=f"refund:{id_}")
+                j["escrow"] = 0
+            store.put("jobs", id_, j)
+        return pub_job(j)
+    if kind == "dataset":
+        d = store.get("datasets", id_)
+        if not d:
+            raise HTTPException(404)
+        days = float(o.get("notice_days", 7))
+        d["review"] = rv
+        d["status"] = ("approved" if days <= 0 else "notice") if decision == "approve" else "rejected"
+        d["notice_until"] = now() + int(days * 86400) if decision == "approve" and days > 0 else None
+        store.put("datasets", id_, d)
+        return pub_dataset(d)
+    if kind == "request":
+        r = store.get("requests", id_)
+        r["review"], r["status"] = rv, ("accepted" if decision == "approve" else "rejected")
+        store.put("requests", id_, r)
+        return r
+    if kind == "flag":
+        f = store.get("flags", id_)
+        f["status"] = "resolved"; f["review"] = rv
+        store.put("flags", id_, f)
+        return f
+    raise HTTPException(400, "unknown kind")
+
+
+@app.post("/api/admin/dataset")
+async def admin_dataset(req: Request, authorization: str | None = Header(None)):
+    admin(authorization, owner_only=True)
+    o = await req.json()
+    d = store.get("datasets", o["id"]) or {"shards": [], "created": now()}
+    d.update({k: o[k] for k in ["id", "name", "kind", "description", "source_url", "license"] if k in o})
+    d.setdefault("status", "review")
+    d["size"] = sum(s["size"] for s in d["shards"])
+    store.put("datasets", d["id"], d)
+    return pub_dataset(d)
+
+
+@app.post("/api/admin/dataset/{did}/shard")
+async def admin_shard(did: str, req: Request, val: int = 0, authorization: str | None = Header(None)):
+    admin(authorization, owner_only=True)
+    d = store.get("datasets", did)
+    if not d:
+        raise HTTPException(404)
+    raw = await req.body()
+    scr = screen.screen_shard(raw) if d["kind"] == "text" else {"ok": True}
+    if not scr["ok"]:
+        raise HTTPException(400, f"shard failed screening: {scr}")
+    h = sha256(raw)
+    name = f"datasets/{did}/{h[:24]}.bin"
+    blobs.put(name, raw)
+    rec = {"sha256": h, "size": len(raw), "blob": name}
+    if val:
+        d["val_shard"] = rec
+    elif h not in {s["sha256"] for s in d["shards"]}:
+        d["shards"].append(rec)
+    d["size"] = sum(s["size"] for s in d["shards"])
+    d.setdefault("screen", []).append(scr)
+    d["screen"] = d["screen"][-3:]
+    store.put("datasets", did, d)
+    return {"sha256": h, "shards": len(d["shards"])}
+
+
+@app.post("/api/admin/job")
+async def admin_job(req: Request, authorization: str | None = Header(None)):
+    """Create a Hive Commons job (funded by the network rather than a member)."""
+    admin(authorization, owner_only=True)
+    o = await req.json()
+    r = recipes.validate(o["recipe"])
+    jid = o.get("id") or secrets.token_hex(4)
+    j = {"id": jid, "title": clean(o["title"], 80), "purpose": clean(o["purpose"], 1200), "recipe": r,
+         "status": "review", "kind": "commons", "proposer": "Hive Commons", "created": now(), "round": 0,
+         "history": [], "cost": recipes.job_cost(r)}
+    store.put("jobs", jid, j)
+    return pub_job(j)
+
+
+# ---------------- background + static ----------------
+@app.on_event("startup")
+async def _bg():
+    try:
+        await outbox.start()
+    except Exception as e:
+        print("event bus unavailable, events kept in store only:", e)
+
+    async def pump():
+        while True:
+            await asyncio.sleep(2)
+            try:
+                await outbox.flush()
+            except Exception as e:
+                print("outbox:", e)
+    asyncio.create_task(pump())
+
+    async def loop():
+        while True:
+            await asyncio.sleep(30)
+            try:
+                await asyncio.to_thread(coord.tick)
+                for d in store.all("datasets"):
+                    if d["status"] == "notice" and d.get("notice_until") and d["notice_until"] < now():
+                        d["status"] = "approved"; store.put("datasets", d["id"], d)
+                cutoff = time.time() - 600
+                for k in [k for k, t in _seen_sigs.items() if t < cutoff]:
+                    _seen_sigs.pop(k, None)
+                week = now() - 7 * 86400
+                for d in [d for d in list(store.data["idem"].items()) if d[1].get("t", 0) < week]:
+                    store.delete("idem", d[0])
+            except Exception as e:  # keep the loop alive
+                print("tick error:", type(e).__name__, e)
+    asyncio.create_task(loop())
+
+
+# ---------------- downloads ----------------
+PUBLIC_URL = os.environ.get("HIVE_PUBLIC_URL", "").rstrip("/")
+_src_cache: dict[str, tuple[bytes, str]] = {}
+
+
+def _origin(req: Request) -> str:
+    return PUBLIC_URL or str(req.base_url).rstrip("/")
+
+
+def worker_source(origin: str) -> tuple[bytes, str]:
+    """core/ + worker/ as a reproducible tarball, with pinned.json (this server's URL and
+    signing key) inside the worker, so an installed worker trusts only this server."""
+    import io, tarfile
+    src = ROOT.parents[1]
+    stamp = max(f.stat().st_mtime for pkg in ("core", "worker") for f in (src / pkg).rglob("*") if f.is_file())
+    if _src_cache.get(origin, (None, None, None))[2] == stamp:  # rebuilt whenever the source changes
+        return _src_cache[origin][:2]
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz", compresslevel=9) as tar:
+        def add(path: Path, arc: str):
+            ti = tarfile.TarInfo(arc); data = path.read_bytes()
+            ti.size, ti.mtime, ti.mode = len(data), 0, 0o644
+            tar.addfile(ti, io.BytesIO(data))
+        for pkg in ("core", "worker"):
+            for f in sorted((src / pkg).rglob("*")):
+                if f.is_file() and "__pycache__" not in f.parts and f.name != "pinned.json" and not f.name.startswith("."):
+                    add(f, str(f.relative_to(src)))
+        pin = json.dumps({"server": origin, "server_pub": SERVER_PUB}).encode()
+        ti = tarfile.TarInfo("worker/hive_worker/pinned.json"); ti.size, ti.mtime, ti.mode = len(pin), 0, 0o644
+        tar.addfile(ti, io.BytesIO(pin))
+    raw = buf.getvalue()
+    _src_cache[origin] = (raw, sha256(raw), stamp)
+    return raw, _src_cache[origin][1]
+
+
+@app.get("/dl/hive-src.tar.gz")
+def dl_source(req: Request):
+    raw, _ = worker_source(_origin(req))
+    return Response(raw, media_type="application/gzip", headers={"Cache-Control": "no-cache"})
+
+
+def _installer(req: Request, name: str) -> Response:
+    origin = _origin(req)
+    _, sha = worker_source(origin)
+    text = (ROOT / name).read_text().replace("__SERVER__", origin).replace("__SHA__", sha)
+    return Response(text, media_type="text/plain; charset=utf-8")
+
+
+@app.get("/install.sh")
+def install_sh(req: Request):
+    return _installer(req, "install.sh")
+
+
+@app.get("/install.ps1")
+def install_ps1(req: Request):
+    return _installer(req, "install.ps1")
+
+
+@app.middleware("http")
+async def headers(req: Request, call_next):
+    resp = await call_next(req)
+    resp.headers["Referrer-Policy"] = "no-referrer"
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    resp.headers["Permissions-Policy"] = "interest-cohort=(), camera=(), microphone=(), geolocation=()"
+    if req.url.path.startswith("/api/") and "Cache-Control" not in resp.headers:
+        resp.headers["Cache-Control"] = "no-store"
+    elif req.url.path.startswith(("/vendor/", "/fonts/")):
+        resp.headers["Cache-Control"] = "public, max-age=86400"
+    elif "Cache-Control" not in resp.headers:
+        resp.headers["Cache-Control"] = "no-cache"  # always revalidate pages and scripts
+    return resp
+
+
+app.mount("/", StaticFiles(directory=ROOT / "static", html=True), name="static")

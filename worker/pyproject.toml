@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hive-worker"
+version = "0.1.0"
+description = "Hive app worker: lends this computer's idle time to train open research models."
+requires-python = ">=3.10"
+license = "MIT"
+dependencies = ["hive-core", "psutil>=5.9", "requests>=2.31"]
+
+[project.scripts]
+hive = "hive_worker.__main__:main"
+
+[tool.setuptools]
+packages = ["hive_worker"]
+
+[tool.setuptools.package-data]
+hive_worker = ["panel.html", "pinned.json"]

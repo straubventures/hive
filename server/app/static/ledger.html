@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ledger · Hive</title>
+<meta name="description" content="The public, anonymous credit ledger: every credit earned and spent on Hive, keyed by anonymous fingerprint.">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 1.6 21 6.8v10.4l-9 5.2-9-5.2V6.8z' fill='%23ffc21a' stroke='%2316130f' stroke-width='2' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/css/fonts.css">
+<link rel="stylesheet" href="/css/site.css">
+</head>
+<body>
+<a class="sr" href="#main">Skip to content</a>
+<header class="site-head">
+  <div class="wrap">
+    <a class="wordmark" href="/" aria-label="Hive home"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 1.6 21 6.8v10.4l-9 5.2-9-5.2V6.8z" fill="#ffc21a" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg><span>Hive</span></a>
+    <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav">Menu</button>
+    <nav class="site-nav" id="site-nav" aria-label="Main">
+      <a href="/models.html">Models</a>
+      <a href="/datasets.html">Datasets</a>
+      <a href="/ledger.html">Ledger</a>
+      <a href="/credits.html">Credits</a>
+      <a href="/safety.html">Safety</a>
+      <a href="/privacy.html">Privacy</a>
+      <a class="btn btn-tab" href="/contribute.html">Help in this tab</a>
+      <a class="btn btn-primary" href="/download.html">Download</a>
+    </nav>
+  </div>
+</header>
+<main id="main">
+<section class="page-head">
+  <div class="wrap">
+    <h1>Ledger</h1>
+    <p>Every credit earned and spent, in public. Members appear only as a short fingerprint of their random key, like <code>hx-3f9a-c21b</code>. There is nothing here to link back to a person.</p>
+  </div>
+</section>
+<section class="band">
+  <div class="wrap">
+    <form id="filter" class="row" style="margin-bottom:20px;max-width:640px">
+      <div class="grow"><label for="who">Filter by fingerprint</label><input id="who" type="text" placeholder="hx-xxxx-xxxx" autocomplete="off" spellcheck="false" pattern="hx-[0-9a-f]{4}-[0-9a-f]{4}"></div>
+      <button class="btn btn-primary" type="submit">Show</button>
+      <a class="btn" href="/ledger.html" id="clear" hidden>Show everyone</a>
+    </form>
+    <div id="summary" aria-live="polite"></div>
+    <div id="rows"><p class="loading">Loading ledger…</p></div>
+  </div>
+</section>
+</main>
+<footer class="site-foot">
+  <div class="wrap">
+    <nav aria-label="Footer">
+      <a href="/rules.html">Rules</a>
+      <a href="/privacy.html">Privacy</a>
+      <a href="/safety.html">Safety</a>
+      <a href="/credits.html">Credits</a>
+      <a class="small" href="/admin.html">Admin</a>
+    </nav>
+    <p>Open source · No accounts · No tracking</p>
+  </div>
+</footer>
+<script src="/js/site.js"></script>
+<script>
+(async () => {
+  const H = Hive, esc = H.esc;
+  const who = (new URLSearchParams(location.search).get("who") || "").trim().toLowerCase();
+  const input = document.getElementById("who"), rows = document.getElementById("rows"), sum = document.getElementById("summary");
+  input.value = who;
+  if (who) document.getElementById("clear").hidden = false;
+  document.getElementById("filter").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const v = input.value.trim().toLowerCase();
+    location.search = v ? "?who=" + encodeURIComponent(v) : "";
+  });
+  const reasonText = (e) => {
+    const ref = e.ref ? (e.ref === "commons" ? "Hive Commons" : `<a href="/model.html?id=${encodeURIComponent(e.ref)}">${esc(e.ref)}</a>`) : "";
+    const map = { work: "Verified training work", donation: "Donated credits", refund: "Refund", "reserved for model proposal": "Reserved for a model proposal" };
+    return esc(map[e.reason] || e.reason) + (ref ? ` <span class="mute">·</span> ${ref}` : "");
+  };
+  try {
+    const es = await H.api("/api/ledger?limit=200" + (who ? "&who=" + encodeURIComponent(who) : ""));
+    if (who) {
+      const total = es.reduce((a, e) => a + (e.amount || 0), 0);
+      sum.innerHTML = `<p class="note">Showing ${H.num(es.length)} line${es.length === 1 ? "" : "s"} for <strong class="mono">${esc(who)}</strong>${es.length ? `, net <strong>${H.credits(total)}</strong> credits in these lines` : ""}.</p>`;
+    } else sum.innerHTML = `<p class="mute">The latest ${H.num(es.length)} entries.</p>`;
+    if (!es.length) { rows.innerHTML = '<p class="empty">No ledger lines' + (who ? " for this fingerprint." : " yet.") + "</p>"; return; }
+    rows.innerHTML = `<div class="table-wrap wide"><table>
+      <thead><tr><th>When</th><th>Member</th><th>What for</th><th class="num">Credits</th></tr></thead>
+      <tbody>${es.map((e) => `<tr>
+        <td title="${esc(H.date(e.t))}" style="white-space:nowrap">${esc(H.ago(e.t))}</td>
+        <td><a class="mono" href="/ledger.html?who=${encodeURIComponent(e.who)}">${esc(e.who)}</a></td>
+        <td>${reasonText(e)}</td>
+        <td class="num ${e.amount >= 0 ? "pos" : "neg"}">${e.amount >= 0 ? "+" : "−"}${H.credits(Math.abs(e.amount))}</td></tr>`).join("")}</tbody></table></div>`;
+  } catch (e) { H.fail(rows, e); }
+})();
+</script>
+</body>
+</html>

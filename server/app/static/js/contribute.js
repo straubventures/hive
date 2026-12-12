@@ -1,0 +1,335 @@
+// "Help in this tab": the page side of the browser worker. Talks to the Hive
+// server, verifies everything, and hands verified bytes to the training Web Worker.
+{
+  const $ = (s) => document.querySelector(s);
+  const esc = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const fmt = (n, d = 1) => Number(n || 0).toLocaleString(undefined, { maximumFractionDigits: d, minimumFractionDigits: d });
+  const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+  const PREF = 'hive-tab-prefs';
+  const RECOMMENDED = 0.5; // shown to people; the starting level is gentler
+  let prefs = { intensity: 0.3, hidden: 'pause', charger: false };
+  try { prefs = { ...prefs, ...JSON.parse(localStorage.getItem(PREF) || '{}') }; } catch (e) { }
+  const savePrefs = () => { try { localStorage.setItem(PREF, JSON.stringify(prefs)); } catch (e) { } };
+
+  let me = null, serverPub = null, worker = null, backend = null, running = false, current = null, battery = null;
+  const stats = { done: 0, earned: 0 };
+
+  function log(msg, kind = '') {
+    const li = document.createElement('li');
+    li.className = kind;
+    li.innerHTML = `<time>${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</time> ${esc(msg)}`;
+    const ul = $('#tab-log'); ul.prepend(li); while (ul.children.length > 30) ul.lastChild.remove();
+  }
+  function setState(state, detail = '') {
+    $('#tab-state').textContent = state; $('#tab-detail').textContent = detail;
+    document.body.dataset.state = state.toLowerCase().split(' ')[0];
+  }
+
+  async function balance() {
+    try {
+      const r = await fetch('/api/whoami/' + encodeURIComponent(me.pub));
+      const b = r.ok ? (await r.json()).stored_record.credits : 0;
+      $('#tab-balance').textContent = fmt(b); return b;
+    } catch (e) { return null; }
+  }
+
+  // Download with a running byte count, so the wait is visible. `dl` is shared by parallel downloads.
+  async function blob(url, want, dl) {
+    const r = await fetch(url); if (!r.ok) throw new Error('download failed');
+    const total = Number(r.headers.get('content-length')) || 0;
+    dl.total += total;
+    const parts = [], rd = r.body.getReader();
+    for (;;) {
+      const { done, value } = await rd.read(); if (done) break;
+      parts.push(value); dl.got += value.length; dl.show();
+    }
+    const buf = new Uint8Array(parts.reduce((n, p) => n + p.length, 0)); let o = 0;
+    for (const p of parts) { buf.set(p, o); o += p.length; }
+    if (await HiveID.sha256(buf.buffer) !== want) throw new Error('download did not match its published fingerprint; refusing it');
+    return buf.buffer;
+  }
+  const mb = (n) => (n / 1048576).toFixed(n < 10485760 ? 1 : 0) + ' MB';
+
+  function blockedReason() {
+    if (prefs.hidden === 'pause' && document.hidden) return 'tab is in the background';
+    if (prefs.charger && battery && !battery.charging) return 'on battery';
+    return null;
+  }
+
+  // Cheap "yes, this is working" feedback: pending credits, a tiny loss line, and the tab title.
+  let lossPts = [];
+  // Keep training while browsing: during training, links to other Hive pages open in a new
+  // tab (leaving this page would stop the trainer), and other pages show a small status badge.
+  const chan = ('BroadcastChannel' in self) ? new BroadcastChannel('hive-train') : null;
+  const announce = (o) => { try { chan && chan.postMessage(o); } catch (e) { } };
+  document.addEventListener('click', (e) => {
+    if (!running || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey) return;
+    const a = e.target.closest('a[href]');
+    if (!a || a.target || a.hasAttribute('download')) return;
+    const u = new URL(a.href, location.href);
+    if (u.origin !== location.origin || (u.pathname === location.pathname && u.hash)) return;
+    e.preventDefault();
+    window.open(u.href, '_blank', 'noopener');
+    log('opened ' + u.pathname + ' in a new tab so training keeps going here');
+  });
+  window.addEventListener('beforeunload', (e) => { if (running) { e.preventDefault(); e.returnValue = ''; } }); // browser shows its own "Leave site?" warning
+
+  function showEarning(task, f, loss) {
+    announce({ state: 'training', title: task.title, pct: Math.round(f * 100), pending: task.credits * f });
+    $('#tab-earn').hidden = false;
+    $('#tab-pending').textContent = '+' + (task.credits * f).toFixed(3);
+    $('#tab-pay').textContent = `of ${fmt(task.credits, 2)} for this piece · paid as soon as the server checks it`;
+    document.title = `${Math.round(f * 100)}% · earning · Hive`;
+    if (Number.isFinite(loss)) lossPts.push(loss);
+    const c = $('#tab-spark'), g = c.getContext('2d'), w = c.width, h = c.height;
+    g.clearRect(0, 0, w, h);
+    if (lossPts.length < 2) return;
+    $('#tab-err').textContent = `Model's error: ${lossPts[0].toFixed(2)} → ${lossPts[lossPts.length - 1].toFixed(2)}`;
+    const lo = Math.min(...lossPts), hi = Math.max(...lossPts), span = hi - lo || 1;
+    g.strokeStyle = getComputedStyle(document.body).getPropertyValue('--honey') || '#e8a317'; g.lineWidth = 2; g.beginPath();
+    lossPts.forEach((v, i) => { const x = i / (lossPts.length - 1) * (w - 2) + 1, y = 2 + (hi - v) / span * (h - 4); i ? g.lineTo(x, y) : g.moveTo(x, y); });
+    g.stroke();
+  }
+  function showUsage(busy, be) {
+    const pct = Math.round(Math.min(1, busy) * 100), chip = be === 'cpu' ? 'Processor' : 'Graphics chip';
+    $('#tab-use').hidden = false;
+    $('#tab-use-bar').style.width = pct + '%';
+    $('#tab-use-text').textContent = `${chip}: busy ${pct}% of the time · processor: about 1 core, only between steps`;
+  }
+  function resetEarning() { lossPts = []; $('#tab-err').textContent = "How wrong the model's guesses are"; document.title = 'Help in this tab · Hive'; }
+
+  function trainInWorker(task, weights, shard) {
+    return new Promise((resolve, reject) => {
+      worker.onmessage = (e) => {
+        const m = e.data;
+        if (m.type === 'stage') { $('#tab-detail').textContent = m.message; return; }
+        if (m.type === 'usage') { showUsage(m.busy, m.backend); return; }
+        if (m.type === 'progress') {
+          if (m.step <= 2) $('#tab-detail').textContent = task.title;
+          const f = m.step / m.of;
+          $('#tab-bar').style.width = (100 * f) + '%';
+          $('#tab-progress').textContent = `step ${m.step} of ${m.of} · ${Math.round(m.elapsed)}s` + (f < 1 ? ` · about ${Math.max(1, Math.round(m.elapsed / f - m.elapsed))}s to go` : '');
+          showEarning(task, f, m.loss);
+        } else if (m.type === 'done') resolve(m);
+        else if (m.type === 'error') reject(new Error(m.message));
+      };
+      worker.postMessage({ type: 'train', task, weights, shard }, [weights, shard]);
+    });
+  }
+
+  async function loop() {
+    let backoff = 5;
+    while (running) {
+      try {
+        const why = blockedReason();
+        if (why) { setState('Waiting', why); worker.postMessage({ type: 'pause', value: true }); await sleep(2000); continue; }
+        setState('Asking', 'asking the server for a piece of work');
+        const hi = await HiveID.signedFetch('/api/worker/hello', { offer: { cores: Math.max(1, Math.floor((navigator.hardwareConcurrency || 2) / 2)), ram_gb: 1, gpu: backend !== 'cpu' }, ref: localStorage.getItem('hive_ref') || undefined });
+        showInvites(hi);
+        const r = await HiveID.signedFetch('/api/worker/task', { ram_gb: 1.5, archs: backend === 'cpu' ? ['small-cnn'] : [] });
+        if (!r.task) { setState('Waiting', r.reason || 'no work right now'); await sleep((r.retry_in || 60) * 1000); continue; }
+        if (!await HiveID.verifyServer(serverPub, r.task, r.sig)) throw new Error('task signature invalid; refusing it');
+        const task = JSON.parse(r.task);
+        current = task;
+        $('#tab-job').innerHTML = `<a href="/model.html?id=${encodeURIComponent(task.job_id)}">${esc(task.title)}</a> · round ${task.round} · worth ${fmt(task.credits, 2)} credits`;
+        setState('Downloading', task.title);
+        const dl = { got: 0, total: 0, show() { setState('Downloading', `the model and a slice of its data · ${mb(this.got)}${this.total ? ' of ' + mb(this.total) : ''}`); if (this.total) $('#tab-bar').style.width = (100 * this.got / this.total) + '%'; } };
+        const t0 = performance.now();
+        const [w, s] = await Promise.all([blob(task.weights.url, task.weights.sha256, dl), blob(task.shard.url, task.shard.sha256, dl)]);
+        log(`downloaded ${mb(dl.got)} and checked both fingerprints · ${((performance.now() - t0) / 1000).toFixed(1)}s`);
+        $('#tab-bar').style.width = '0';
+        setState('Training', 'getting started');
+        log(`training ${task.title}, round ${task.round}`);
+        worker.postMessage({ type: 'pause', value: false });
+        resetEarning();
+        const out = await trainInWorker(task, w, s);
+        setState('Checking', 'the server is checking your work');
+        document.title = 'Checking · Hive';
+        const res = await HiveID.signedFetch('/api/worker/submit/' + task.task_id, new Uint8Array(out.delta), { 'X-Hive-Meta': JSON.stringify(out.result) });
+        $('#tab-balance').textContent = fmt(res.balance);
+        if (res.accepted) {
+          announce({ state: 'paid', credits: res.credits });
+          stats.done++; stats.earned += res.credits; log(`+${fmt(res.credits, 2)} credits · ${res.reason}`, 'ok');
+          for (const id of ['#tab-balance', '#tab-earned']) { const el = $(id); el.classList.remove('pop'); void el.offsetWidth; el.classList.add('pop'); }
+          $('#tab-pending').textContent = '+' + fmt(res.credits, 2) + ' paid'; $('#tab-pay').textContent = 'added to your credits';
+        } else { log(`not accepted: ${res.reason}`, 'bad'); $('#tab-pending').textContent = 'not paid'; $('#tab-pay').textContent = res.reason; }
+        resetEarning();
+        $('#tab-done').textContent = stats.done; $('#tab-earned').textContent = fmt(stats.earned, 2);
+        $('#tab-bar').style.width = '0'; $('#tab-progress').textContent = '';
+        backoff = 5;
+      } catch (e) {
+        if (!running) break;
+        log('problem: ' + e.message, 'bad'); setState('Problem', e.message);
+        await sleep(backoff * 1000); backoff = Math.min(backoff * 2, 300);
+      }
+    }
+    current = null;
+    setState('Stopped', 'press Start to help'); announce({ state: 'stopped' }); resetEarning(); $('#tab-earn').hidden = true; $('#tab-use').hidden = true;
+  }
+
+  async function start() {
+    if (running) return;
+    running = true;
+    $('#tab-start').textContent = 'Stop'; $('#tab-start').classList.add('on');
+    if (!worker) {
+      worker = new Worker('/js/tabworker.js');
+      setState('Starting', 'loading the training engine (TensorFlow.js, about 2 MB)');
+      const t0 = performance.now();
+      backend = await new Promise((res) => { worker.onmessage = (e) => { if (e.data.type === 'stage') $('#tab-detail').textContent = e.data.message; if (e.data.type === 'note') log(e.data.message); if (e.data.type === 'ready') res(e.data.backend); }; let remembered = null; try { remembered = localStorage.getItem('hive_backend_ok'); } catch (e) { }
+        worker.postMessage({ type: 'init', backend: new URLSearchParams(location.search).get('backend') || remembered }); });
+      try { if (backend) localStorage.setItem('hive_backend_ok', backend); } catch (e) { }
+      worker.postMessage({ type: 'intensity', value: prefs.intensity });
+      const label = { webgpu: 'your graphics chip (WebGPU)', webgl: 'your graphics chip (WebGL)', cpu: 'your processor only (slowest; image models only)' }[backend] || backend;
+      $('#tab-engine').textContent = label;
+      log(`training engine ready: ${label} · ${((performance.now() - t0) / 1000).toFixed(1)}s`);
+    }
+    loop();
+  }
+  function stop() {
+    running = false;
+    $('#tab-start').textContent = 'Start helping'; $('#tab-start').classList.remove('on');
+    if (worker) worker.postMessage({ type: 'stop' });
+  }
+
+  // ---------- credits: donate + train your own ----------
+  const PRESETS = {
+    'story-small': { label: 'Story writer, small (3M parameters)', recipe: { arch: 'tiny-gpt', config: { n_layer: 4, n_head: 4, n_embd: 256, block_size: 256 }, train: { lr: 1e-3, batch_size: 16, local_steps: 100, rounds: 100, updates_per_round: 4 } }, kind: 'text' },
+    'story-medium': { label: 'Story writer, medium (10M parameters)', recipe: { arch: 'tiny-gpt', config: { n_layer: 6, n_head: 6, n_embd: 384, block_size: 256 }, train: { lr: 6e-4, batch_size: 16, local_steps: 100, rounds: 200, updates_per_round: 6 } }, kind: 'text' },
+    'image-small': { label: 'Image classifier (0.4M parameters)', recipe: { arch: 'small-cnn', config: { channels: 1, size: 28, classes: 10, width: 32 }, train: { lr: 1e-3, batch_size: 64, local_steps: 60, rounds: 40, updates_per_round: 3 } }, kind: 'image' },
+  };
+  let catalog = null;
+  async function setupVotes(jobs) {
+    const cs = jobs.filter(j => j.kind === 'commons' && ['running', 'review', 'paused'].includes(j.status));
+    $('#vote-list').innerHTML = cs.length ? cs.map(j => `<li><span><a href="/model.html?id=${encodeURIComponent(j.id)}">${esc(j.title)}</a><br><span class="small mute"><span data-votes="${esc(j.id)}">${j.votes || 0}</span> votes</span></span><button class="btn btn-small" type="button" data-vote="${esc(j.id)}">Vote</button></li>`).join('') : '<li class="mute">No Commons models right now.</li>';
+    const vote = async (id, msgEl) => {
+      try {
+        const r = await HiveID.signedFetch('/api/vote', { job: id });
+        document.querySelectorAll(`[data-votes="${CSS.escape(id)}"]`).forEach(x => x.textContent = r.votes);
+        document.querySelectorAll(`[data-vote="${CSS.escape(id)}"]`).forEach(x => x.textContent = r.voted ? 'Voted' : 'Vote');
+        msgEl.textContent = '';
+      } catch (err) { msgEl.textContent = err.message; }
+    };
+    const dlg = $('#vote-dlg');
+    $('#vote-list').onclick = async (e) => {
+      const a = e.target.closest('a[href^="/model.html"]');
+      if (a && dlg && dlg.showModal) { // quick look first; "Full details" goes to the model page
+        e.preventDefault();
+        const j = cs.find(x => '/model.html?id=' + encodeURIComponent(x.id) === a.getAttribute('href'));
+        if (!j) return;
+        const p = Hive.progress(j), r = j.recipe || {};
+        $('#vd-title').textContent = j.title;
+        $('#vd-purpose').textContent = j.purpose || '';
+        $('#vd-facts').innerHTML = [
+          ['Status', j.status], ['Progress', `round ${p.round} of ${p.total}`], ['Dataset', r.dataset],
+          ['Size', j.params ? Hive.compact(j.params) + ' parameters' : r.arch], ['Votes', `<span data-votes="${esc(j.id)}">${j.votes || 0}</span>`]
+        ].map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${k === 'Votes' ? v : esc(v)}</dd></div>`).join('');
+        $('#vd-vote').dataset.vote = j.id; $('#vd-vote').textContent = document.querySelector(`#vote-list [data-vote="${CSS.escape(j.id)}"]`).textContent;
+        $('#vd-full').href = a.getAttribute('href');
+        $('#vd-msg').textContent = '';
+        dlg.showModal();
+        return;
+      }
+      const b = e.target.closest('[data-vote]'); if (b) vote(b.dataset.vote, $('#vote-msg'));
+    };
+    if (dlg) {
+      $('#vd-vote').onclick = () => vote($('#vd-vote').dataset.vote, $('#vd-msg'));
+      $('#vd-close').onclick = () => dlg.close();
+      dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); }); // click outside closes
+    }
+  }
+  async function setupMoney() {
+    try {
+      const c = await (await fetch('/api/config')).json();
+      if (c && c.support_url && /^https:\/\//.test(c.support_url)) {
+        const a = document.createElement('a');
+        a.className = 'btn btn-small'; a.href = c.support_url; a.rel = 'noopener noreferrer'; a.target = '_blank'; a.textContent = 'Support Hive';
+        $('#don-money-text').textContent = "Helps pay for the server. The payment processor handles it; Hive never sees your payment details. Money doesn't buy credits.";
+        $('#don-money').appendChild(a);
+      }
+    } catch (e) { /* stays "coming soon" */ }
+  }
+
+  async function setupCredits() {
+    setupMoney();
+    catalog = await (await fetch('/api/catalog')).json();
+    const jobs = await (await fetch('/api/jobs')).json();
+    setupVotes(jobs);
+    $('#don-target').innerHTML = '<option value="commons">Hive Commons (the network picks)</option>' +
+      jobs.filter(j => j.status === 'running').map(j => `<option value="${esc(j.id)}">${esc(j.title)}</option>`).join('');
+    $('#own-preset').innerHTML = Object.entries(PRESETS).map(([k, p]) => `<option value="${k}">${esc(p.label)}</option>`).join('');
+    const fillDatasets = () => {
+      const kind = PRESETS[$('#own-preset').value].kind;
+      $('#own-dataset').innerHTML = catalog.datasets.filter(d => d.kind === kind).map(d => `<option value="${esc(d.id)}">${esc(d.name)}</option>`).join('');
+      estimate();
+    };
+    $('#own-preset').onchange = fillDatasets; $('#own-dataset').onchange = estimate;
+    fillDatasets();
+  }
+  function ownRecipe() { const p = PRESETS[$('#own-preset').value]; return { ...structuredClone(p.recipe), dataset: $('#own-dataset').value }; }
+  async function estimate() {
+    const r = await fetch('/api/estimate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(ownRecipe()) });
+    const e = await r.json();
+    $('#own-cost').textContent = r.ok ? `Costs ${fmt(e.cost)} credits · needs ${fmt(e.memory_mb / 1024)} GB per helper` : (e.detail || 'not valid');
+  }
+  async function propose(ev) {
+    ev.preventDefault();
+    const msg = $('#own-msg'); msg.textContent = 'Sending…';
+    try {
+      const j = await HiveID.signedFetch('/api/propose/model', { title: $('#own-title').value, purpose: $('#own-purpose').value, recipe: ownRecipe() });
+      msg.innerHTML = `Sent for review. It will appear on <a href="/model.html?id=${encodeURIComponent(j.id)}">its public page</a>; credits are held until a reviewer approves it, and refunded if not.`;
+      balance();
+    } catch (e) { msg.textContent = e.message; }
+  }
+  async function donate(ev) {
+    ev.preventDefault();
+    const msg = $('#don-msg'); msg.textContent = 'Sending…';
+    try {
+      const r = await HiveID.signedFetch('/api/donate', { target: $('#don-target').value, amount: Number($('#don-amount').value) });
+      msg.textContent = 'Thank you. Donated.'; $('#tab-balance').textContent = fmt(r.balance);
+    } catch (e) { msg.textContent = e.message; }
+  }
+
+  function showInvites(hi) {
+    if (!hi || hi.referrals == null) return;
+    const left = hi.referral_cap - hi.referrals;
+    $('#inv-count').textContent = hi.referrals
+      ? `${hi.referrals} friend${hi.referrals === 1 ? '' : 's'} joined through you so far` + (left > 0 ? '.' : ' (that\'s the most that earn a bonus — thank you!).')
+      : '';
+    if (hi.invited_progress != null)
+      $('#inv-mine').textContent = `You joined through a friend: ${Math.round(hi.invited_progress * 100)}% of the way to your ${fmt(hi.referral_bonus)}-credit bonus (and theirs).`;
+  }
+
+  async function init() {
+    try {
+      if (!HiveID.supported()) throw new Error('unsupported');
+      me = await HiveID.identity();
+    } catch (e) {
+      console.error('hive identity', e);
+      setState('Not supported', 'This browser cannot store keys for this site (private browsing may block it). Try a normal window in a current browser, or download the app.');
+      $('#tab-start').disabled = true; return;
+    }
+    $('#tab-fp').textContent = me.fp;
+    $('#tab-pub').textContent = me.pub;
+    const link = location.origin + '/?ref=' + await Hive.refCode(me.pub);
+    $('#inv-link').value = link;
+    $('#inv-copy').onclick = async () => { try { await navigator.clipboard.writeText(link); $('#inv-copy').textContent = 'Copied'; } catch (e) { $('#inv-link').select(); } };
+    serverPub = await HiveID.kv('server_pub');
+    const st = await (await fetch('/api/stats')).json();
+    if (!serverPub) serverPub = await HiveID.kv('server_pub', st.server_key); // trust on first use, then pinned
+    balance();
+    setupCredits().catch(() => { });
+    const inten = $('#tab-intensity');
+    inten.value = Math.round(prefs.intensity * 100); $('#tab-intensity-v').textContent = inten.value + '%';
+    $('#tab-rec').onclick = () => { inten.value = RECOMMENDED * 100; inten.oninput(); };
+    inten.oninput = () => { prefs.intensity = inten.value / 100; $('#tab-intensity-v').textContent = inten.value + '%'; savePrefs(); worker && worker.postMessage({ type: 'intensity', value: prefs.intensity }); };
+    $('#tab-hidden').checked = prefs.hidden === 'pause';
+    $('#tab-hidden').onchange = (e) => { prefs.hidden = e.target.checked ? 'pause' : 'run'; savePrefs(); };
+    if (navigator.getBattery) { battery = await navigator.getBattery().catch(() => null); }
+    if (battery) { $('#tab-charger-row').hidden = false; $('#tab-charger').checked = prefs.charger; $('#tab-charger').onchange = (e) => { prefs.charger = e.target.checked; savePrefs(); }; }
+    $('#tab-start').onclick = () => running ? stop() : start();
+    $('#own-form').onsubmit = propose; $('#don-form').onsubmit = donate;
+    document.addEventListener('visibilitychange', () => { if (worker && running) worker.postMessage({ type: 'pause', value: !!blockedReason() }); });
+    setState('Stopped', 'press Start to help');
+  }
+  init();
+}

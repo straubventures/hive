@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Datasets · Hive</title>
+<meta name="description" content="Every dataset Hive models can learn from: source, license, size, the SHA-256 hash of every shard, and its review record.">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 1.6 21 6.8v10.4l-9 5.2-9-5.2V6.8z' fill='%23ffc21a' stroke='%2316130f' stroke-width='2' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/css/fonts.css">
+<link rel="stylesheet" href="/css/site.css">
+</head>
+<body>
+<a class="sr" href="#main">Skip to content</a>
+<header class="site-head">
+  <div class="wrap">
+    <a class="wordmark" href="/" aria-label="Hive home"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 1.6 21 6.8v10.4l-9 5.2-9-5.2V6.8z" fill="#ffc21a" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg><span>Hive</span></a>
+    <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav">Menu</button>
+    <nav class="site-nav" id="site-nav" aria-label="Main">
+      <a href="/models.html">Models</a>
+      <a href="/datasets.html">Datasets</a>
+      <a href="/ledger.html">Ledger</a>
+      <a href="/credits.html">Credits</a>
+      <a href="/safety.html">Safety</a>
+      <a href="/privacy.html">Privacy</a>
+      <a class="btn btn-tab" href="/contribute.html">Help in this tab</a>
+      <a class="btn btn-primary" href="/download.html">Download</a>
+    </nav>
+  </div>
+</header>
+<main id="main">
+<section class="page-head">
+  <div class="wrap">
+    <h1>Datasets</h1>
+    <p>A model only learns what it's shown, so datasets are the gate. Only public, licensed data that passed screening and human review can be used. Every shard's hash is listed so anyone can check what was trained on.</p>
+  </div>
+</section>
+<section class="band">
+  <div class="wrap" id="list"><p class="loading">Loading datasets…</p></div>
+</section>
+<section class="band band-panel" aria-labelledby="req-h">
+  <div class="wrap">
+    <h2 id="req-h">Requested datasets</h2>
+    <p class="mute">Members can ask for a new dataset from the app or the tab page. Each request is screened automatically, then reviewed by a person. Approved datasets get a 7-day public notice before any model uses them. <a href="/rules.html">How review works</a></p>
+    <div id="requests"><p class="loading">Loading requests…</p></div>
+  </div>
+</section>
+</main>
+<footer class="site-foot">
+  <div class="wrap">
+    <nav aria-label="Footer">
+      <a href="/rules.html">Rules</a>
+      <a href="/privacy.html">Privacy</a>
+      <a href="/safety.html">Safety</a>
+      <a href="/credits.html">Credits</a>
+      <a class="small" href="/admin.html">Admin</a>
+    </nav>
+    <p>Open source · No accounts · No tracking</p>
+  </div>
+</footer>
+<script src="/js/site.js"></script>
+<script>
+(async () => {
+  const H = Hive, esc = H.esc;
+  const list = document.getElementById("list"), reqs = document.getElementById("requests");
+  const screenText = (s) => {
+    if (!s) return "Not screened";
+    if (Array.isArray(s)) {
+      if (!s.length) return "Not screened";
+      const ok = s.every((x) => x.ok);
+      const parts = s.map((x) => x.explicit_per_mb != null ? `explicit ${x.explicit_per_mb}/MB, personal data ${x.pii_per_mb}/MB` : (x.ok ? "passed" : "failed"));
+      return `${ok ? "Passed" : "Failed"} on the last ${s.length} shard${s.length === 1 ? "" : "s"} checked (${esc([...new Set(parts)].join("; "))})`;
+    }
+    const b = (s.blocked || []).length, w = (s.warnings || []).length;
+    if (b) return "Blocked: " + esc(s.blocked.join(", "));
+    if (w) return "Warnings for the reviewer: " + esc(s.warnings.join(", "));
+    return "Passed";
+  };
+  const review = (rv) => rv ? `<strong>${esc(rv.decision === "approve" ? "Approved" : rv.decision === "reject" ? "Rejected" : rv.decision)}</strong> by ${esc(rv.by)}, ${esc(H.date(rv.at))}${rv.notes ? `. <span class="mute">${esc(rv.notes)}</span>` : ""}` : '<span class="mute">Awaiting review</span>';
+  try {
+    const ds = await H.api("/api/datasets");
+    if (!ds.length) list.innerHTML = '<p class="empty">No datasets yet.</p>';
+    else list.innerHTML = ds.map((d) => `
+      <article class="q-item" id="${esc(d.id)}" style="margin-bottom:22px">
+        <h3 style="font-size:24px">${esc(d.name)} ${H.tag(d.status)}</h3>
+        <p>${esc(d.description)}</p>
+        <div class="table-wrap"><table><tbody>
+          <tr><td>Source</td><td>${/^https?:\/\//.test(d.source_url || "") ? `<a href="${esc(d.source_url)}" rel="noopener noreferrer" target="_blank">${esc(d.source_url)}</a>` : esc(d.source_url)}</td></tr>
+          <tr><td>License</td><td>${esc(d.license)}</td></tr>
+          <tr><td>Kind</td><td>${esc(d.kind)}</td></tr>
+          <tr><td>Size</td><td>${H.bytes(d.size)} in ${H.num(d.shards.length)} training shard${d.shards.length === 1 ? "" : "s"}${d.val_shard ? " plus a held-out validation shard" : ""}</td></tr>
+          <tr><td>Review</td><td>${review(d.review)}</td></tr>
+          ${d.status === "notice" && d.notice_until ? `<tr><td>Public notice</td><td>Usable ${esc(H.ago(d.notice_until))} unless a flag stops it</td></tr>` : ""}
+          <tr><td>Screening</td><td>${screenText(d.screen)}</td></tr>
+          <tr><td>Proposed by</td><td>${esc(d.proposer || "Hive Commons")}</td></tr>
+        </tbody></table></div>
+        <details>
+          <summary>SHA-256 of every shard (${H.num(d.shards.length + (d.val_shard ? 1 : 0))})</summary>
+          <ol>${d.shards.map((s) => `<li><span class="hash">${esc(s.sha256)}</span> <span class="mute">${H.bytes(s.size)}</span></li>`).join("")}</ol>
+          ${d.val_shard ? `<p class="small" style="margin:8px 0 0">Validation shard: <span class="hash">${esc(d.val_shard.sha256)}</span></p>` : ""}
+        </details>
+      </article>`).join("");
+    if (location.hash) { const t = document.getElementById(decodeURIComponent(location.hash.slice(1))); if (t) t.scrollIntoView(); }
+  } catch (e) { H.fail(list, e); }
+  try {
+    const rs = await H.api("/api/requests");
+    const pending = rs.filter((r) => r.status === "review");
+    const done = rs.filter((r) => r.status !== "review");
+    const row = (r) => `<tr><td><strong>${esc(r.name)}</strong><br><span class="small mute">${esc(r.description || "")}</span></td><td>${esc(r.kind)}</td><td>${esc(r.license)}</td><td>${/^https:\/\//.test(r.source_url || "") ? `<a href="${esc(r.source_url)}" rel="noopener noreferrer" target="_blank">source</a>` : esc(r.source_url)}</td><td>${H.tag(r.status)}</td><td>${screenText(r.screen)}</td><td class="num">${esc(H.ago(r.created))}</td></tr>`;
+    const table = (arr) => `<div class="table-wrap wide"><table><thead><tr><th>Request</th><th>Kind</th><th>License</th><th>Source</th><th>Status</th><th>Screen</th><th class="num">Asked</th></tr></thead><tbody>${arr.map(row).join("")}</tbody></table></div>`;
+    reqs.innerHTML = (pending.length ? table(pending) : '<p class="empty">No requests are waiting right now.</p>') +
+      (done.length ? `<details style="margin-top:16px"><summary>Decided requests (${done.length})</summary>${table(done)}</details>` : "");
+  } catch (e) { H.fail(reqs, e); }
+})();
+</script>
+</body>
+</html>

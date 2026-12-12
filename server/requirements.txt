@@ -1,0 +1,7 @@
+fastapi==0.168.0
+uvicorn==0.56.0
+numpy==2.5.5
+safetensors==0.8.0
+cryptography==51.0.1
+google-cloud-firestore==2.34.3
+google-cloud-storage==3.18.1

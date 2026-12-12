@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hive: lend idle compute, train open research models</title>
+<meta name="description" content="Hive is a volunteer network that trains small, open research models on idle home computers. No accounts, no crypto, every model public.">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 1.6 21 6.8v10.4l-9 5.2-9-5.2V6.8z' fill='%23ffc21a' stroke='%2316130f' stroke-width='2' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/css/fonts.css">
+<link rel="stylesheet" href="/css/site.css">
+</head>
+<body>
+<a class="sr" href="#main">Skip to content</a>
+<header class="site-head">
+  <div class="wrap">
+    <a class="wordmark" href="/" aria-label="Hive home"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 1.6 21 6.8v10.4l-9 5.2-9-5.2V6.8z" fill="#ffc21a" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg><span>Hive</span></a>
+    <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav">Menu</button>
+    <nav class="site-nav" id="site-nav" aria-label="Main">
+      <a href="/models.html">Models</a>
+      <a href="/datasets.html">Datasets</a>
+      <a href="/ledger.html">Ledger</a>
+      <a href="/credits.html">Credits</a>
+      <a href="/safety.html">Safety</a>
+      <a href="/privacy.html">Privacy</a>
+      <a class="btn btn-tab" href="/contribute.html">Help in this tab</a>
+      <a class="btn btn-primary" href="/download.html">Download</a>
+    </nav>
+  </div>
+</header>
+<main id="main">
+<section class="band-honey hero" aria-labelledby="hero-title">
+  <svg class="hex-bg" aria-hidden="true" focusable="false">
+    <defs>
+      <pattern id="hexes" width="56" height="100" patternUnits="userSpaceOnUse">
+        <path d="M28 66 0 50V16L28 0l28 16v34L28 66v34" fill="none" stroke="currentColor" stroke-width="2"/>
+      </pattern>
+    </defs>
+    <rect width="100%" height="100%" fill="url(#hexes)"/>
+  </svg>
+  <div class="wrap">
+    <h1 id="hero-title">Lend your idle computer to open AI research.</h1>
+    <p class="lede">Hive trains small research models on volunteers' laptops and desktops while they sit idle. Your computer gets a recipe and a slice of public data, never code. Everything it trains is public.</p>
+    <div class="hero-actions">
+      <a class="btn btn-primary" href="/download.html">Download the app</a>
+      <a class="btn" href="/contribute.html">Help in this tab</a>
+    </div>
+    <p class="plain-line">No accounts. No crypto. Credits can't be bought or sold.</p>
+    <div class="stats" id="stats" aria-live="polite">
+      <div class="stat"><b data-k="online">–</b><span>online now</span></div>
+      <div class="stat"><b data-k="members">–</b><span>members</span></div>
+      <div class="stat"><b data-k="training">–</b><span>models training</span></div>
+      <div class="stat"><b data-k="pflops">–</b><span>PFLOPs donated</span></div>
+      <div class="stat"><b data-k="updates">–</b><span>updates accepted</span></div>
+    </div>
+  </div>
+</section>
+
+<section class="band" aria-labelledby="how">
+  <div class="wrap">
+    <h2 id="how">How it works</h2>
+    <p class="lede mute">Five steps, from joining to training your own model.</p>
+    <ol class="steps">
+      <li><h3><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 21 7v10l-9 5-9-5V7z" fill="#ffc21a" stroke="currentColor" stroke-width="2"/></svg>Join</h3><p>Your device makes a random key. That key is your whole identity: no email, no name, no password.</p></li>
+      <li><h3><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 21 7v10l-9 5-9-5V7z" fill="#ffc21a" stroke="currentColor" stroke-width="2"/></svg>Offer</h3><p>Click "Detect my computer" for a conservative suggestion, then adjust cores, memory, GPU and schedule.</p></li>
+      <li><h3><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 21 7v10l-9 5-9-5V7z" fill="#ffc21a" stroke="currentColor" stroke-width="2"/></svg>Train</h3><p>Your computer pulls a recipe and a small shard of public data, trains for a few minutes, and sends back only the weight change.</p></li>
+      <li><h3><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 21 7v10l-9 5-9-5V7z" fill="#ffc21a" stroke="currentColor" stroke-width="2"/></svg>Earn</h3><p>Verified work earns credits in a public, anonymous ledger.</p></li>
+      <li><h3><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 21 7v10l-9 5-9-5V7z" fill="#ffc21a" stroke="currentColor" stroke-width="2"/></svg>Spend</h3><p>Propose your own model from the approved catalog. Once it passes review, the network trains it with your credits.</p></li>
+    </ol>
+  </div>
+</section>
+
+<section class="band band-panel" aria-labelledby="join">
+  <div class="wrap">
+    <h2 id="join">Two ways to join</h2>
+    <p class="lede mute">Both train the same models with the same weights. Pick what suits you.</p>
+    <div class="grid-2">
+      <div class="card feature">
+        <span class="tag tag-honey">Recommended</span>
+        <h3 style="margin-top:12px">Download the app</h3>
+        <ul>
+          <li>Much faster: uses all the cores and GPU share you allow</li>
+          <li>Earns credits faster, because you're paid for verified work</li>
+          <li>Runs only when your computer is idle, and pauses on battery or when hot</li>
+          <li>Sandboxed trainer with no network access, open source</li>
+        </ul>
+        <a class="btn btn-primary" href="/download.html">Download the app</a>
+      </div>
+      <div class="card">
+        <span class="tag">Nothing to install</span>
+        <h3 style="margin-top:12px">Help in this tab</h3>
+        <ul>
+          <li>Trains right here in your browser while the tab stays open</li>
+          <li>Totally fine to use, just slower than the app</li>
+          <li>Your key is made in this browser and never leaves it</li>
+          <li>Close the tab to stop, any time</li>
+        </ul>
+        <a class="btn" href="/contribute.html">Help in this tab</a>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band" aria-labelledby="training">
+  <div class="wrap">
+    <div class="row" style="justify-content:space-between;align-items:baseline;margin-bottom:12px">
+      <h2 id="training" style="margin:0">Training right now</h2>
+      <a href="/models.html">All models</a>
+    </div>
+    <div class="models" id="running"><p class="loading">Loading models…</p></div>
+  </div>
+</section>
+
+<section class="band band-panel" aria-labelledby="trust">
+  <div class="wrap">
+    <h2 id="trust">Why it's safe to say yes</h2>
+    <div class="trust">
+      <a href="/safety.html"><b>Safety</b>The network sends data, never code. Signed recipes, safetensors only, a trainer with no network access.</a>
+      <a href="/privacy.html"><b>Privacy</b>We store a random key and a credit balance. No names, no emails, no IPs, no cookies.</a>
+      <a href="/rules.html"><b>Content rules</b>Research use only. Every dataset and model is screened, human-reviewed and public.</a>
+    </div>
+  </div>
+</section>
+</main>
+<footer class="site-foot">
+  <div class="wrap">
+    <nav aria-label="Footer">
+      <a href="/rules.html">Rules</a>
+      <a href="/privacy.html">Privacy</a>
+      <a href="/safety.html">Safety</a>
+      <a href="/credits.html">Credits</a>
+      <a class="small" href="/admin.html">Admin</a>
+    </nav>
+    <p>Open source · No accounts · No tracking</p>
+  </div>
+</footer>
+<script src="/js/site.js"></script>
+<script>
+(async () => {
+  const H = Hive;
+  try {
+    const s = await H.api("/api/stats");
+    const set = (k, v) => { const el = document.querySelector(`#stats [data-k="${k}"]`); if (el) el.textContent = v; };
+    set("online", H.num(s.online)); set("members", H.num(s.members)); set("training", H.num(s.training));
+    set("pflops", s.pflops < 0.01 && s.pflops > 0 ? "<0.01" : String(s.pflops)); set("updates", H.num(s.updates));
+  } catch (e) { /* stats stay as dashes */ }
+  const box = document.getElementById("running");
+  try {
+    const jobs = (await H.api("/api/jobs")).filter((j) => j.status === "running");
+    if (!jobs.length) { box.innerHTML = '<p class="empty">Nothing is training at this moment. Check back soon.</p>'; return; }
+    box.innerHTML = jobs.map(H.card).join("");
+  } catch (e) { H.fail(box, e); }
+})();
+</script>
+</body>
+</html>

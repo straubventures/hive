@@ -1,0 +1,269 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Review console · Hive</title>
+<meta name="description" content="Hive reviewer console.">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 1.6 21 6.8v10.4l-9 5.2-9-5.2V6.8z' fill='%23ffc21a' stroke='%2316130f' stroke-width='2' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/css/fonts.css">
+<link rel="stylesheet" href="/css/site.css">
+</head>
+<body>
+<a class="sr" href="#main">Skip to content</a>
+<header class="site-head">
+  <div class="wrap">
+    <a class="wordmark" href="/" aria-label="Hive home"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 1.6 21 6.8v10.4l-9 5.2-9-5.2V6.8z" fill="#ffc21a" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg><span>Hive</span></a>
+    <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav">Menu</button>
+    <nav class="site-nav" id="site-nav" aria-label="Main">
+      <a href="/models.html">Models</a>
+      <a href="/datasets.html">Datasets</a>
+      <a href="/ledger.html">Ledger</a>
+      <a href="/credits.html">Credits</a>
+      <a href="/safety.html">Safety</a>
+      <a href="/privacy.html">Privacy</a>
+      <a class="btn btn-tab" href="/contribute.html">Help in this tab</a>
+      <a class="btn btn-primary" href="/download.html">Download</a>
+    </nav>
+  </div>
+</header>
+<main id="main">
+<section class="page-head">
+  <div class="wrap">
+    <h1>Review console</h1>
+    <p>For Hive reviewers. Every decision here is published with your reviewer name on the model or dataset page.</p>
+  </div>
+</section>
+<section class="band">
+  <div class="wrap">
+    <form id="login" class="row" style="max-width:640px" hidden>
+      <div class="grow"><label for="tok">Admin token</label><input id="tok" type="password" autocomplete="off" spellcheck="false" required></div>
+      <button class="btn btn-primary" type="submit">Sign in</button>
+    </form>
+    <div id="login-msg" aria-live="polite" style="margin-top:12px"></div>
+    <div id="who" class="row" style="justify-content:space-between;align-items:center;margin-bottom:24px" hidden>
+      <p style="margin:0">Signed in as <strong id="who-name"></strong></p>
+      <div class="actions" style="margin:0"><button class="btn btn-small" type="button" id="refresh">Refresh</button><button class="btn btn-small" type="button" id="logout">Sign out</button></div>
+    </div>
+    <div id="console" aria-live="polite"></div>
+  </div>
+</section>
+</main>
+<footer class="site-foot">
+  <div class="wrap">
+    <nav aria-label="Footer">
+      <a href="/rules.html">Rules</a>
+      <a href="/privacy.html">Privacy</a>
+      <a href="/safety.html">Safety</a>
+      <a href="/credits.html">Credits</a>
+      <a class="small" href="/admin.html">Admin</a>
+    </nav>
+    <p>Open source · No accounts · No tracking</p>
+  </div>
+</footer>
+<script src="/js/site.js"></script>
+<script>
+(() => {
+  const H = Hive, esc = H.esc, KEY = "hive-admin";
+  const $ = (s) => document.querySelector(s);
+  let token = localStorage.getItem(KEY) || "", me = null;
+  const auth = () => ({ Authorization: "Bearer " + token });
+  const call = (path, opts = {}) => H.api(path, Object.assign({}, opts, { headers: Object.assign(auth(), opts.headers || {}) }));
+
+  function showLogin(msg) {
+    $("#login").hidden = false; $("#who").hidden = true; $("#console").innerHTML = "";
+    $("#login-msg").innerHTML = msg ? `<p class="alert">${esc(msg)}</p>` : "";
+  }
+  async function start() {
+    if (!token) return showLogin();
+    try { me = await call("/api/admin/me"); }
+    catch (e) { localStorage.removeItem(KEY); token = ""; return showLogin(e.status === 401 ? "That token isn't valid." : e.message); }
+    $("#login").hidden = true; $("#login-msg").innerHTML = ""; $("#who").hidden = false;
+    $("#who-name").textContent = me.owner ? "the owner" : me.name;
+    load();
+  }
+  $("#login").addEventListener("submit", (e) => {
+    e.preventDefault(); token = $("#tok").value.trim(); $("#tok").value = "";
+    localStorage.setItem(KEY, token); start();
+  });
+  $("#logout").addEventListener("click", () => { localStorage.removeItem(KEY); token = ""; me = null; showLogin(); });
+  $("#refresh").addEventListener("click", () => load());
+
+  const screenInfo = (s) => {
+    if (!s) return "";
+    const b = s.blocked || [], w = s.warnings || [];
+    if (!b.length && !w.length) return '<p class="small mute">Automated screen: no warnings.</p>';
+    return `<p class="alert small">${b.length ? "Blocked terms: " + esc(b.join(", ")) + ". " : ""}${w.length ? "Screen warnings: " + esc(w.join(", ")) : ""}</p>`;
+  };
+  const recipeTable = (r) => {
+    if (!r) return "";
+    const rows = [["arch", r.arch], ["dataset", r.dataset]].concat(Object.entries(r.config || {}), Object.entries(r.train || {}));
+    return `<div class="table-wrap" style="margin:10px 0"><table><tbody>${rows.map(([k, v]) => `<tr><td class="mono">${esc(k)}</td><td>${esc(v)}</td></tr>`).join("")}</tbody></table></div>`;
+  };
+  // A decision block: notes + buttons; destructive buttons ask inline first.
+  const decide = (kind, id, buttons, extra = "") => `
+    <form class="decide" data-kind="${esc(kind)}" data-id="${esc(id)}">
+      ${extra}
+      <div class="field"><label for="n-${esc(kind)}-${esc(id)}">Notes (published)</label><textarea id="n-${esc(kind)}-${esc(id)}" name="notes" maxlength="600" style="min-height:64px"></textarea></div>
+      <div class="actions">${buttons.map(([d, label, cls, ask]) => `<button type="button" class="btn btn-small ${cls || ""}" data-d="${esc(d)}" ${ask ? `data-ask="${esc(ask)}"` : ""}>${esc(label)}</button>`).join("")}</div>
+      <div class="msg" aria-live="polite"></div>
+    </form>`;
+
+  async function load() {
+    const box = $("#console");
+    box.innerHTML = '<p class="loading">Loading the queue…</p>';
+    let q, jobs;
+    try { [q, jobs] = await Promise.all([call("/api/admin/queue"), H.api("/api/jobs")]); }
+    catch (e) { if (e.status === 401) return showLogin("Your token stopped working."); return H.fail(box, e); }
+    const owner = !!(me && me.owner);
+    const running = owner ? jobs.filter((j) => j.status === "running" || j.status === "paused") : [];
+    const sec = (title, n, inner, empty) => `<section class="q-section"><h2>${esc(title)} <span class="mute" style="font-weight:600">${n}</span></h2>${n ? inner : `<p class="empty">${esc(empty)}</p>`}</section>`;
+    let html = owner ? "" : '<p class="note small">As an admin you approve or reject proposals, sources and datasets that passed the automated checks. Anything flagged, plus running models and site settings, stays with the owner.</p>';
+    html += sec("Model proposals", q.jobs.length, q.jobs.map((j) => `
+      <article class="q-item">
+        <h3>${esc(j.title)} ${H.tag(j.status)} <span class="tag">${esc(H.kindLabel(j.kind))}</span></h3>
+        <p class="small mute">by ${esc(H.proposer(j.proposer, j.kind))} · ${esc(H.ago(j.created))} · <a href="/model.html?id=${encodeURIComponent(j.id)}">public page</a></p>
+        ${screenInfo(j.screen)}
+        <p>${esc(j.purpose)}</p>
+        ${recipeTable(j.recipe)}
+        <p class="small"><strong>${H.compact(j.params)}</strong> params · <strong>${H.mb(j.memory_mb)}</strong> per worker · cost <strong>${H.credits(j.cost)}</strong> credits${j.escrow ? ` (${H.credits(j.escrow)} held)` : ""}</p>
+        ${j.status === "flagged" ? decide("job", j.id, [["resume", "Resume training", "btn-primary"], ["reject", "Stop for good", "btn-danger", "Stop this model for good? Held credits are refunded."]])
+          : decide("job", j.id, [["approve", "Approve and start", "btn-primary"], ["reject", "Reject", "btn-danger", "Reject this proposal? Held credits are refunded to the proposer."]])}
+      </article>`).join(""), "No model proposals waiting.");
+    if (owner) html += sec("Running and paused models", running.length, `<div class="table-wrap wide"><table>
+        <thead><tr><th>Model</th><th>Status</th><th>Progress</th><th>Action</th></tr></thead>
+        <tbody>${running.map((j) => { const p = H.progress(j); return `<tr>
+          <td><a href="/model.html?id=${encodeURIComponent(j.id)}">${esc(j.title)}</a><br><span class="small mute">${esc(H.kindLabel(j.kind))}</span></td>
+          <td>${H.tag(j.status)}</td><td>${H.num(p.round)} / ${H.num(p.total)}</td>
+          <td><div class="decide" data-kind="job" data-id="${esc(j.id)}"><div class="actions" style="margin:0">${j.status === "running"
+            ? `<button type="button" class="btn btn-small btn-danger" data-d="pause" data-ask="Pause ${esc(j.title)}?">Pause</button>`
+            : `<button type="button" class="btn btn-small btn-primary" data-d="resume">Resume</button>`}</div><div class="msg"></div></div></td></tr>`; }).join("")}</tbody></table></div>`, "Nothing is running.");
+    html += sec("Dataset requests", q.requests.length, q.requests.map((r) => `
+      <article class="q-item">
+        <h3>${esc(r.name)} <span class="tag">${esc(r.kind)}</span></h3>
+        <p class="small mute">by ${esc(r.proposer || "unknown")} · ${esc(H.ago(r.created))} · license ${esc(r.license)}</p>
+        ${screenInfo(r.screen)}
+        <p>${esc(r.description)}</p>
+        <p class="small">Source: ${/^https:\/\//.test(r.source_url || "") ? `<a href="${esc(r.source_url)}" rel="noopener noreferrer" target="_blank">${esc(r.source_url)}</a>` : esc(r.source_url)}</p>
+        ${decide("request", r.id, [["approve", "Accept request", "btn-primary"], ["reject", "Reject", "btn-danger", "Reject this request?"]])}
+      </article>`).join(""), "No dataset requests waiting.");
+    html += sec("Datasets awaiting approval", q.datasets.length, q.datasets.map((d) => `
+      <article class="q-item">
+        <h3>${esc(d.name)} ${H.tag(d.status)}</h3>
+        <p class="small mute">${esc(d.license)} · ${H.bytes(d.size)} in ${H.num(d.shards.length)} shards · <a href="/datasets.html#${encodeURIComponent(d.id)}">public page</a></p>
+        <p>${esc(d.description)}</p>
+        ${d.status === "notice" && d.notice_until ? `<p class="note small">On public notice, usable ${esc(H.ago(d.notice_until))}.</p>` : ""}
+        ${decide("dataset", d.id, [["approve", "Approve", "btn-primary"], ["reject", "Reject", "btn-danger", "Reject this dataset?"]],
+          `<div class="field" style="max-width:220px"><label for="nd-${esc(d.id)}">Public notice (days)</label><input id="nd-${esc(d.id)}" name="notice_days" type="number" min="0" max="60" step="1" value="7"></div>`)}
+      </article>`).join(""), "No datasets awaiting approval.");
+    if (owner) html += sec("Open flags", q.flags.length, q.flags.map((f) => `
+      <article class="q-item">
+        <h3>Flag on <a href="/model.html?id=${encodeURIComponent(f.target)}">${esc(f.target)}</a></h3>
+        <p class="small mute">${esc(H.ago(f.t))}</p>
+        <p>${esc(f.reason || "(no reason given)")}</p>
+        ${decide("flag", f.id, [["resolve", "Mark resolved", "btn-primary"]])}
+      </article>`).join(""), "No open flags.");
+    const adminsCard = `<div class="card"><h3>Admins</h3><p class="small mute">Any admin can vote to remove another; a majority of the rest of the team (the owner counts as one) removes them.${owner ? " You can also remove anyone directly." : ""}</p><div id="admins"><p class="loading">Loading…</p></div>
+          ${owner ? `<form id="add-admin" class="row" style="margin-top:14px"><div class="grow"><label for="aname">Add an admin by name</label><input id="aname" type="text" maxlength="40" required></div><button class="btn btn-primary" type="submit">Add</button></form>
+          <div id="add-msg" aria-live="polite"></div>` : ""}</div>`;
+    if (!owner) html += `<section class="q-section"><h2>Admin team</h2><div class="grid-2">${adminsCard}</div></section>`;
+    if (owner) html += `<section class="q-section" id="owner"><h2>Owner settings</h2><div class="grid-2">
+        ${adminsCard}
+        <div class="card"><h3>Money donations</h3><p class="small mute">The "Support Hive" button on the credits page links here. Leave empty to hide it.</p>
+          <form id="site"><div class="field"><label for="surl">Support link (https)</label><input id="surl" type="url" placeholder="https://ko-fi.com/…"></div><button class="btn btn-primary" type="submit">Save</button><div id="site-msg" aria-live="polite" style="margin-top:10px"></div></form></div>
+      </div></section>`;
+    box.innerHTML = html;
+    loadAdmins();
+    if (owner) { H.api("/api/config").then((c) => { $("#surl").value = c.support_url || ""; }).catch(() => {}); }
+  }
+
+  // Decision buttons (event delegation). Ask-first buttons show an inline confirm.
+  document.addEventListener("click", async (e) => {
+    const b = e.target.closest(".decide button[data-d]");
+    if (!b) return;
+    const f = b.closest(".decide"), msg = f.querySelector(".msg");
+    if (b.dataset.ask && !b.dataset.confirmed) {
+      msg.innerHTML = `<div class="confirm"><span>${esc(b.dataset.ask)}</span><button type="button" class="btn btn-small btn-danger" data-yes>Yes, ${esc(b.textContent.toLowerCase())}</button><button type="button" class="btn btn-small" data-no>Cancel</button></div>`;
+      msg.querySelector("[data-no]").onclick = () => (msg.innerHTML = "");
+      msg.querySelector("[data-yes]").onclick = () => { b.dataset.confirmed = "1"; b.click(); };
+      msg.querySelector("[data-no]").focus();
+      return;
+    }
+    delete b.dataset.confirmed;
+    const body = { kind: f.dataset.kind, id: f.dataset.id, decision: b.dataset.d, notes: f.querySelector("[name=notes]") ? f.querySelector("[name=notes]").value : "" };
+    const nd = f.querySelector("[name=notice_days]");
+    if (nd) body.notice_days = Number(nd.value || 0);
+    f.querySelectorAll("button").forEach((x) => (x.disabled = true));
+    try {
+      await call("/api/admin/review", { json: body });
+      msg.innerHTML = '<p class="ok-msg small">Done.</p>';
+      setTimeout(load, 700);
+    } catch (err) {
+      msg.innerHTML = `<p class="alert small">${esc(err.message)}</p>`;
+      f.querySelectorAll("button").forEach((x) => (x.disabled = false));
+    }
+  });
+
+  async function loadAdmins() {
+    const box = $("#admins");
+    try {
+      const list = await call("/api/admin/admins");
+      box.innerHTML = list.length ? `<ul style="list-style:none;padding:0;margin:0">${list.map((a) => `
+        <li class="decide-admin" data-id="${esc(a.id)}" style="border-bottom:1px solid var(--soft);padding:8px 0;max-width:none">
+          <div class="row" style="justify-content:space-between;align-items:center"><span><strong>${esc(a.name)}</strong>${a.me ? " (you)" : ""} <span class="small mute">added ${esc(H.ago(a.added))}${a.remove_votes ? ` · ${a.remove_votes} of ${a.voters_needed} votes to remove` : ""}</span></span>
+          <span class="row" style="gap:6px">${a.me ? "" : `<button type="button" class="btn btn-small" data-vote="${a.my_vote ? "0" : "1"}">${a.my_vote ? "Withdraw my vote" : "Vote to remove"}</button>`}
+          ${me.owner ? `<button type="button" class="btn btn-small btn-danger" data-remove>Remove</button>` : ""}</span></div><div class="msg"></div></li>`).join("")}</ul>`
+        : '<p class="mute">No other admins yet. Only you can review.</p>';
+    } catch (e) { H.fail(box, e); }
+  }
+  document.addEventListener("click", async (e) => {
+    const v = e.target.closest("[data-vote]");
+    if (!v) return;
+    const li = v.closest(".decide-admin"); v.disabled = true;
+    try {
+      const r = await call("/api/admin/admins/" + encodeURIComponent(li.dataset.id) + "/vote-remove", { json: { remove: v.dataset.vote === "1" } });
+      if (r.removed) li.querySelector(".msg").innerHTML = '<p class="ok-msg small">Majority reached: removed.</p>';
+      setTimeout(loadAdmins, r.removed ? 900 : 0);
+    } catch (err) { li.querySelector(".msg").innerHTML = `<p class="alert small">${esc(err.message)}</p>`; v.disabled = false; }
+  });
+  document.addEventListener("click", async (e) => {
+    const b = e.target.closest("[data-remove]");
+    if (!b) return;
+    const li = b.closest(".decide-admin"), msg = li.querySelector(".msg");
+    msg.innerHTML = `<div class="confirm"><span>Remove this admin? Their token stops working right away.</span><button type="button" class="btn btn-small btn-danger" data-yes>Yes, remove</button><button type="button" class="btn btn-small" data-no>Cancel</button></div>`;
+    msg.querySelector("[data-no]").onclick = () => (msg.innerHTML = "");
+    msg.querySelector("[data-yes]").onclick = async (ev) => {
+      ev.target.disabled = true;
+      try { await call("/api/admin/admins/" + encodeURIComponent(li.dataset.id), { method: "DELETE" }); loadAdmins(); }
+      catch (err) { msg.innerHTML = `<p class="alert small">${esc(err.message)}</p>`; }
+    };
+  });
+  document.addEventListener("submit", async (e) => {
+    if (e.target.id === "add-admin") {
+      e.preventDefault();
+      const out = $("#add-msg"), name = $("#aname").value.trim();
+      try {
+        const a = await call("/api/admin/admins", { json: { name } });
+        $("#aname").value = "";
+        out.innerHTML = `<div class="token-box"><p style="margin:0;flex-basis:100%"><strong>Token for ${esc(a.name)}.</strong> Copy it now and send it privately: it's shown only once and Hive keeps just a hash.</p><code id="new-tok"></code><button type="button" class="btn btn-small" id="copy-tok">Copy</button><button type="button" class="btn btn-small" id="hide-tok">Done</button></div>`;
+        $("#new-tok").textContent = a.token;
+        $("#copy-tok").onclick = (ev) => H.copy(a.token, ev.target);
+        $("#hide-tok").onclick = () => (out.innerHTML = "");
+        loadAdmins();
+      } catch (err) { out.innerHTML = `<p class="alert small" style="margin-top:10px">${esc(err.message)}</p>`; }
+    }
+    if (e.target.id === "site") {
+      e.preventDefault();
+      const out = $("#site-msg");
+      try {
+        const r = await call("/api/admin/site", { json: { support_url: $("#surl").value.trim() } });
+        out.innerHTML = `<p class="ok-msg small">${r.support_url ? "Saved. The Support Hive button is live on the credits page." : "Cleared. The button is hidden."}</p>`;
+      } catch (err) { out.innerHTML = `<p class="alert small">${esc(err.message)}</p>`; }
+    }
+  });
+  start();
+})();
+</script>
+</body>
+</html>

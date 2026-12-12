@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Download Hive</title>
+<meta name="description" content="Install the Hive app on macOS, Linux or Windows. A sandboxed trainer that runs only when your computer is idle.">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 1.6 21 6.8v10.4l-9 5.2-9-5.2V6.8z' fill='%23ffc21a' stroke='%2316130f' stroke-width='2' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/css/fonts.css">
+<link rel="stylesheet" href="/css/site.css">
+</head>
+<body>
+<a class="sr" href="#main">Skip to content</a>
+<header class="site-head">
+  <div class="wrap">
+    <a class="wordmark" href="/" aria-label="Hive home"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 1.6 21 6.8v10.4l-9 5.2-9-5.2V6.8z" fill="#ffc21a" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg><span>Hive</span></a>
+    <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav">Menu</button>
+    <nav class="site-nav" id="site-nav" aria-label="Main">
+      <a href="/models.html">Models</a>
+      <a href="/datasets.html">Datasets</a>
+      <a href="/ledger.html">Ledger</a>
+      <a href="/credits.html">Credits</a>
+      <a href="/safety.html">Safety</a>
+      <a href="/privacy.html">Privacy</a>
+      <a class="btn btn-tab" href="/contribute.html">Help in this tab</a>
+      <a class="btn btn-primary" href="/download.html">Download</a>
+    </nav>
+  </div>
+</header>
+<main id="main">
+<section class="page-head">
+  <div class="wrap">
+    <h1>Download the app</h1>
+    <p>The app is the fast way to help: it uses the cores and GPU share you allow, runs when your computer is idle, and earns credits faster than a browser tab.</p>
+  </div>
+</section>
+
+<section class="band" aria-labelledby="install">
+  <div class="wrap side">
+    <div>
+      <h2 id="install">Install</h2>
+      <p>One line in a terminal. The script installs into its own folder in your home directory and adds a <code>hive</code> command. Read it first if you like: it's short.</p>
+    </div>
+    <div class="stack">
+      <div>
+        <h3>macOS and Linux</h3>
+        <p class="mute small">Open Terminal and paste:</p>
+        <div class="copy-row">
+          <pre><code id="cmd-sh" data-origin>curl -fsSL https://hive.web.app/install.sh | sh</code></pre>
+          <button class="btn btn-small" type="button" data-copy="#cmd-sh">Copy</button>
+        </div>
+      </div>
+      <div>
+        <h3>Windows</h3>
+        <p class="mute small">Open PowerShell and paste:</p>
+        <div class="copy-row">
+          <pre><code id="cmd-ps" data-origin>irm https://hive.web.app/install.ps1 | iex</code></pre>
+          <button class="btn btn-small" type="button" data-copy="#cmd-ps">Copy</button>
+        </div>
+      </div>
+      <details>
+        <summary>Prefer to install by hand with pip?</summary>
+        <p>You need Python 3.10 or newer. Get the source, make a private environment, and install the shared core and the worker into it:</p>
+<pre><code>git clone https://github.com/hive-compute/hive.git
+cd hive
+python3 -m venv ~/.hive/venv
+~/.hive/venv/bin/pip install ./core ./worker
+~/.hive/venv/bin/hive</code></pre>
+        <p class="mute small">PyTorch is installed as a dependency. On a machine with an NVIDIA GPU, install the CUDA build of PyTorch first if you want the GPU used.</p>
+      </details>
+      <p>
+        <!-- PLACEHOLDER: replace with the real public repository URL once it exists. -->
+        <a href="https://github.com/hive-compute/hive">Read the source code</a> · the app and this server are fully open source.
+      </p>
+    </div>
+  </div>
+</section>
+
+<section class="band band-panel" aria-labelledby="run">
+  <div class="wrap side">
+    <div>
+      <h2 id="run">Run it</h2>
+      <p>Type <code>hive</code>. A control panel opens in your browser at <code>http://127.0.0.1:7777</code>. It's reachable only from your own computer.</p>
+    </div>
+    <div>
+      <p>Click <strong>Detect my computer</strong>. Hive fills in a conservative suggestion, about half of what's free, and you can only adjust down from the safe maximum.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Setting</th><th>What it means</th><th>Detect suggests</th></tr></thead>
+          <tbody>
+            <tr><td>CPU cores</td><td>Threads the trainer may use</td><td>Half your cores, keeping at least 2 for you</td></tr>
+            <tr><td>Memory</td><td>Ceiling for model and data in memory</td><td>25% of total</td></tr>
+            <tr><td>GPU</td><td>Use your graphics chip (NVIDIA or Apple Silicon)</td><td>On if found, at 50% of video memory</td></tr>
+            <tr><td>Disk cache</td><td>Space for model and data shards</td><td>5 GB</td></tr>
+            <tr><td>Daily bandwidth</td><td>Upload and download cap per day</td><td>2 GB a day</td></tr>
+            <tr><td>Schedule</td><td>Only when idle, always, or set hours</td><td>Only when idle</td></tr>
+            <tr><td>Power</td><td>Pause on battery, pause when hot</td><td>Both on</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p style="margin-top:14px">Then press start. The panel shows your anonymous key, your credits, and what your computer is training. One click stops everything. The same panel is where you propose your own model or donate credits.</p>
+    </div>
+  </div>
+</section>
+
+<section class="band" aria-labelledby="sandbox">
+  <div class="wrap side">
+    <div>
+      <h2 id="sandbox">What the app can and can't do</h2>
+      <p>The worker never runs code from the network. It runs a fixed, audited trainer that only accepts a recipe.</p>
+    </div>
+    <div class="grid-2">
+      <div class="card"><h3>No network for the trainer</h3><p>The training process has no network access. A separate small process talks only to the Hive server over HTTPS, and never opens a port.</p></div>
+      <div class="card"><h3>Its own folder only</h3><p>The trainer reads and writes only its own cache folder, capped at the disk size you set. Your files are out of reach.</p></div>
+      <div class="card"><h3>Signed tasks</h3><p>Every recipe is signed by the server's key, which is pinned in the app. Unsigned or altered work is refused.</p></div>
+      <div class="card"><h3>Safetensors only</h3><p>Model weights travel only as safetensors, a format that can't carry code, checked against a signed SHA-256 hash. No pickle files, no plugins, no shell.</p></div>
+    </div>
+    <div></div>
+    <p><a href="/safety.html">Read every safety guarantee</a></p>
+  </div>
+</section>
+
+<section class="band band-panel">
+  <div class="wrap">
+    <h2>Can't install anything?</h2>
+    <p>That's fine. You can help right here in a browser tab. It's slower, and nothing is installed.</p>
+    <a class="btn" href="/contribute.html">Help in this tab</a>
+  </div>
+</section>
+</main>
+<footer class="site-foot">
+  <div class="wrap">
+    <nav aria-label="Footer">
+      <a href="/rules.html">Rules</a>
+      <a href="/privacy.html">Privacy</a>
+      <a href="/safety.html">Safety</a>
+      <a href="/credits.html">Credits</a>
+      <a class="small" href="/admin.html">Admin</a>
+    </nav>
+    <p>Open source · No accounts · No tracking</p>
+  </div>
+</footer>
+<script src="/js/site.js"></script>
+</body>
+</html>

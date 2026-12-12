@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>What we know about you · Hive</title>
+<meta name="description" content="Exactly what Hive stores about a member: a random key and a credit balance. No names, emails, IPs, cookies or analytics.">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 1.6 21 6.8v10.4l-9 5.2-9-5.2V6.8z' fill='%23ffc21a' stroke='%2316130f' stroke-width='2' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/css/fonts.css">
+<link rel="stylesheet" href="/css/site.css">
+</head>
+<body>
+<a class="sr" href="#main">Skip to content</a>
+<header class="site-head">
+  <div class="wrap">
+    <a class="wordmark" href="/" aria-label="Hive home"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 1.6 21 6.8v10.4l-9 5.2-9-5.2V6.8z" fill="#ffc21a" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg><span>Hive</span></a>
+    <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav">Menu</button>
+    <nav class="site-nav" id="site-nav" aria-label="Main">
+      <a href="/models.html">Models</a>
+      <a href="/datasets.html">Datasets</a>
+      <a href="/ledger.html">Ledger</a>
+      <a href="/credits.html">Credits</a>
+      <a href="/safety.html">Safety</a>
+      <a href="/privacy.html">Privacy</a>
+      <a class="btn btn-tab" href="/contribute.html">Help in this tab</a>
+      <a class="btn btn-primary" href="/download.html">Download</a>
+    </nav>
+  </div>
+</header>
+<main id="main">
+<section class="page-head">
+  <div class="wrap">
+    <h1>What we know about you</h1>
+    <p>A random key made on your own device, and a credit balance. That's it. You can check below: paste your member id and see every byte we store.</p>
+  </div>
+</section>
+
+<section class="band" aria-labelledby="stored-h">
+  <div class="wrap">
+    <h2 id="stored-h">Stored, and never stored</h2>
+    <div class="table-wrap wide">
+      <table>
+        <thead><tr><th>Stored</th><th>Never stored</th></tr></thead>
+        <tbody>
+          <tr><td>Random public key, made on your device (shown as a member id and a short fingerprint)</td><td>Name, email, phone, payment details</td></tr>
+          <tr><td>Credit balance and work receipts</td><td>IP addresses (request logging is turned off and excluded in Google Cloud)</td></tr>
+          <tr><td>Rounded capacity you chose to offer (e.g. "4 cores, 8 GB")</td><td>Machine name, serial numbers, OS username, files, browsing</td></tr>
+          <tr><td>Models you proposed (public by design)</td><td>Cookies, analytics, trackers, fingerprinting</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<section class="band band-panel" aria-labelledby="ip-h">
+  <div class="wrap side">
+    <div><h2 id="ip-h">About IP addresses, honestly</h2></div>
+    <div>
+      <p>Any website has to see an IP address for a moment, or it couldn't send the page back. Hive runs on Google Cloud, so Google's front end briefly sees your IP to deliver the traffic. Request logging is disabled for the Hive service and excluded from Google Cloud's logs, so the address is never written down. The Hive server itself never reads it.</p>
+      <p>This site sets no cookies and runs no analytics. The only things counted are the public totals on the home page.</p>
+      <p>Lose your key and you lose your credits: there's no account recovery, because there's no account. The app can export your key as a backup phrase.</p>
+    </div>
+  </div>
+</section>
+
+<section class="band" aria-labelledby="whoami-h">
+  <div class="wrap">
+    <h2 id="whoami-h">See everything stored about you</h2>
+    <p>Paste your member id (the app's control panel and the tab page both show it). This is the exact record, unedited. It's all public anyway: your member id is not a secret, and it can't be used to act as you.</p>
+    <form id="whoami" style="max-width:760px">
+      <div class="field"><label for="pub">Your member id</label><textarea id="pub" rows="3" spellcheck="false" autocomplete="off" required style="font-family:ui-monospace,Menlo,monospace;font-size:14px;min-height:72px"></textarea></div>
+      <button class="btn btn-primary" type="submit">Show what's stored</button>
+    </form>
+    <div id="result" aria-live="polite" style="margin-top:20px"></div>
+  </div>
+</section>
+</main>
+<footer class="site-foot">
+  <div class="wrap">
+    <nav aria-label="Footer">
+      <a href="/rules.html">Rules</a>
+      <a href="/privacy.html">Privacy</a>
+      <a href="/safety.html">Safety</a>
+      <a href="/credits.html">Credits</a>
+      <a class="small" href="/admin.html">Admin</a>
+    </nav>
+    <p>Open source · No accounts · No tracking</p>
+  </div>
+</footer>
+<script src="/js/site.js"></script>
+<script>
+(() => {
+  const H = Hive, esc = H.esc, out = document.getElementById("result");
+  document.getElementById("whoami").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const id = document.getElementById("pub").value.trim().replace(/\s+/g, "");
+    if (!id) return;
+    const btn = e.target.querySelector("button"); btn.disabled = true;
+    out.innerHTML = '<p class="loading">Looking…</p>';
+    try {
+      const d = await H.api("/api/whoami/" + encodeURIComponent(id));
+      const w = d.stored_record || {};
+      out.innerHTML = `
+        <dl class="kv" style="margin-bottom:18px">
+          <div><dt>Fingerprint</dt><dd class="mono" style="font-size:17px">${esc(w.fp)}</dd></div>
+          <div><dt>Credits</dt><dd>${H.credits(w.credits)}</dd></div>
+          <div><dt>Accepted work</dt><dd>${H.num(w.accepted)}</dd></div>
+          <div><dt>Joined</dt><dd>${esc(w.joined)}</dd></div>
+        </dl>
+        <p>Ledger lines: ${H.num((d.ledger || []).length)} · Models proposed: ${H.num((d.proposed || []).length)} · <a href="/ledger.html?who=${encodeURIComponent(w.fp || "")}">see them in the ledger</a></p>
+        <h3>The full record, exactly as stored</h3>
+        <pre class="pre-json"><code></code></pre>`;
+      out.querySelector("code").textContent = JSON.stringify(d, null, 2);
+    } catch (err) {
+      out.innerHTML = err.status === 404 ? '<p class="note">Nothing is stored for this member id. Either it hasn\'t done any work yet, or it was deleted.</p>' : `<p class="alert">${esc(err.message)}</p>`;
+    }
+    btn.disabled = false;
+  });
+})();
+</script>
+</body>
+</html>

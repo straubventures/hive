@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Models · Hive</title>
+<meta name="description" content="Every model the Hive network has trained or is training: purpose, recipe, training curve and weights.">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 1.6 21 6.8v10.4l-9 5.2-9-5.2V6.8z' fill='%23ffc21a' stroke='%2316130f' stroke-width='2' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/css/fonts.css">
+<link rel="stylesheet" href="/css/site.css">
+</head>
+<body>
+<a class="sr" href="#main">Skip to content</a>
+<header class="site-head">
+  <div class="wrap">
+    <a class="wordmark" href="/" aria-label="Hive home"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 1.6 21 6.8v10.4l-9 5.2-9-5.2V6.8z" fill="#ffc21a" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg><span>Hive</span></a>
+    <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav">Menu</button>
+    <nav class="site-nav" id="site-nav" aria-label="Main">
+      <a href="/models.html">Models</a>
+      <a href="/datasets.html">Datasets</a>
+      <a href="/ledger.html">Ledger</a>
+      <a href="/credits.html">Credits</a>
+      <a href="/safety.html">Safety</a>
+      <a href="/privacy.html">Privacy</a>
+      <a class="btn btn-tab" href="/contribute.html">Help in this tab</a>
+      <a class="btn btn-primary" href="/download.html">Download</a>
+    </nav>
+  </div>
+</header>
+<main id="main">
+<section class="page-head">
+  <div class="wrap">
+    <h1>Models</h1>
+    <p>Every model on Hive is public: what it's for, who proposed it (an anonymous key, or Hive Commons), its recipe, its training curve, and its weights when finished. Hive Commons models are chosen by member vote: one vote per member whose computer has helped. Vote from the tab page or the app.</p>
+  </div>
+</section>
+<section class="band">
+  <div class="wrap" id="groups"><p class="loading">Loading models…</p></div>
+</section>
+</main>
+<footer class="site-foot">
+  <div class="wrap">
+    <nav aria-label="Footer">
+      <a href="/rules.html">Rules</a>
+      <a href="/privacy.html">Privacy</a>
+      <a href="/safety.html">Safety</a>
+      <a href="/credits.html">Credits</a>
+      <a class="small" href="/admin.html">Admin</a>
+    </nav>
+    <p>Open source · No accounts · No tracking</p>
+  </div>
+</footer>
+<script src="/js/site.js"></script>
+<script>
+(async () => {
+  const H = Hive, box = document.getElementById("groups");
+  const GROUPS = [
+    ["running", "Training now", "Your computer could be helping with one of these right now."],
+    ["review", "In review", "Proposed models wait for automated screening and a human reviewer before they train."],
+    ["paused", "Paused", "Paused by a reviewer."],
+    ["flagged", "Paused by flags", "Three independent flags pause a model until a reviewer looks at it."],
+    ["done", "Finished", "Training complete. Weights are free to download."],
+  ];
+  try {
+    const jobs = await H.api("/api/jobs");
+    if (!jobs.length) { box.innerHTML = '<p class="empty">No models yet.</p>'; return; }
+    const known = GROUPS.map((g) => g[0]);
+    const other = jobs.filter((j) => !known.includes(j.status));
+    const html = GROUPS.concat(other.length ? [["other", "Other", ""]] : []).map(([st, title, note]) => {
+      const list = st === "other" ? other : jobs.filter((j) => j.status === st);
+      if (!list.length) return "";
+      return `<div style="margin-bottom:44px"><h2>${H.esc(title)} <span class="mute" style="font-weight:600">${list.length}</span></h2>
+        ${note ? `<p class="mute">${H.esc(note)}</p>` : ""}
+        <div class="models">${list.map(H.card).join("")}</div></div>`;
+    }).join("");
+    box.innerHTML = html;
+  } catch (e) { H.fail(box, e); }
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Content rules · Hive</title>
+<meta name="description" content="What Hive will never train on or for, and how datasets, models and flags are reviewed.">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 1.6 21 6.8v10.4l-9 5.2-9-5.2V6.8z' fill='%23ffc21a' stroke='%2316130f' stroke-width='2' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/css/fonts.css">
+<link rel="stylesheet" href="/css/site.css">
+</head>
+<body>
+<a class="sr" href="#main">Skip to content</a>
+<header class="site-head">
+  <div class="wrap">
+    <a class="wordmark" href="/" aria-label="Hive home"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 1.6 21 6.8v10.4l-9 5.2-9-5.2V6.8z" fill="#ffc21a" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg><span>Hive</span></a>
+    <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav">Menu</button>
+    <nav class="site-nav" id="site-nav" aria-label="Main">
+      <a href="/models.html">Models</a>
+      <a href="/datasets.html">Datasets</a>
+      <a href="/ledger.html">Ledger</a>
+      <a href="/credits.html">Credits</a>
+      <a href="/safety.html">Safety</a>
+      <a href="/privacy.html">Privacy</a>
+      <a class="btn btn-tab" href="/contribute.html">Help in this tab</a>
+      <a class="btn btn-primary" href="/download.html">Download</a>
+    </nav>
+  </div>
+</header>
+<main id="main">
+<section class="page-head">
+  <div class="wrap">
+    <h1>Content rules</h1>
+    <p>Research use only. Datasets are the gate, because a model only learns what it's shown.</p>
+  </div>
+</section>
+
+<section class="band" aria-labelledby="never-h">
+  <div class="wrap side">
+    <div><h2 id="never-h">Never allowed</h2><p>Anything matching these is refused at screening or review, and flagged work is paused.</p></div>
+    <div class="never-box">
+      <ul style="margin:0">
+        <li>Pornography or any sexual or explicit content</li>
+        <li>Personal data: scraped profiles, faces of private people, private messages, medical or financial records</li>
+        <li>Models meant for weapons, surveillance, harassment, deception or malware</li>
+        <li>Copyrighted material without a license that permits training</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section class="band band-panel" aria-labelledby="review-h">
+  <div class="wrap">
+    <h2 id="review-h">How datasets and models are reviewed</h2>
+    <p>Only datasets in the approved catalog can be used. New ones, and every model proposal, pass three gates.</p>
+    <div class="grid-3" style="margin-top:20px">
+      <div class="card"><h3>Automated screen</h3><p>Explicit-content and personal-data filters run on the request text and on every data shard. Clear violations are blocked outright; anything doubtful is marked for the reviewer.</p></div>
+      <div class="card"><h3>Human review</h3><p>A Hive reviewer reads the source, license and purpose, and approves or rejects with written notes. The decision, the reviewer and the date are published.</p></div>
+      <div class="card"><h3>7-day public notice</h3><p>An approved dataset is listed publicly for 7 days before any model can use it, so anyone can object first.</p></div>
+    </div>
+    <p style="margin-top:20px">Model proposals state a research purpose and get the same review. The launch catalog: TinyStories, Project Gutenberg public-domain books and MNIST, with Wikipedia text, CIFAR-10 and public-domain code to follow. <a href="/datasets.html">See every dataset and its review record</a>.</p>
+  </div>
+</section>
+
+<section class="band" aria-labelledby="flags-h">
+  <div class="wrap side">
+    <div><h2 id="flags-h">Flags</h2></div>
+    <div>
+      <p>Anyone can flag any model or dataset, no account needed: use the form at the bottom of each model's page. Flags go straight to the review queue.</p>
+      <p><strong>Three independent flags pause a training model automatically</strong> until a reviewer looks at it. The reviewer then resumes it or stops it for good, and the decision is published on the model's page.</p>
+      <p><a href="/models.html">Browse models</a></p>
+    </div>
+  </div>
+</section>
+</main>
+<footer class="site-foot">
+  <div class="wrap">
+    <nav aria-label="Footer">
+      <a href="/rules.html">Rules</a>
+      <a href="/privacy.html">Privacy</a>
+      <a href="/safety.html">Safety</a>
+      <a href="/credits.html">Credits</a>
+      <a class="small" href="/admin.html">Admin</a>
+    </nav>
+    <p>Open source · No accounts · No tracking</p>
+  </div>
+</footer>
+<script src="/js/site.js"></script>
+</body>
+</html>
