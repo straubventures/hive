@@ -9,7 +9,7 @@
 *{box-sizing:border-box;min-width:0}[hidden]{display:none!important}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
 header{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;padding:14px 20px;background:var(--honey);color:#1a1405}
-header b{font-size:22px;letter-spacing:-.01em}header span{font-weight:600}
+header b{font-size:22px;letter-spacing:-.01em}header span{font-weight:600}header a{color:#1a1405;font-weight:600}
 main{max-width:1180px;margin:0 auto;padding:18px 16px 60px;display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr))}
 section{background:var(--card);border:1px solid var(--soft);border-radius:12px;padding:18px}
 section.wide{grid-column:1/-1}
@@ -59,7 +59,7 @@ a{color:var(--honey)}
 </head>
 <body data-state="starting">
 <div id="upd" class="upd" hidden><span>A new version of Hive is ready.</span><button id="upd-go" class="primary" type="button">Update now</button><span id="upd-msg" class="small"></span></div>
-<header><b>Hive</b><span id="h-fp">…</span><span><span id="h-bal">…</span> credits</span></header>
+<header><b>Hive</b><span id="h-fp">…</span><span><span id="h-bal">…</span> credits</span><a id="learn-link" href="#" target="_blank" rel="noopener">How it works</a></header>
 <main>
   <section>
     <div class="state"><span class="dot"></span><b id="st-state">starting</b></div>
@@ -125,6 +125,7 @@ a{color:var(--honey)}
 
   <section>
     <h2>Train your own model</h2>
+    <p class="small mute">Not sure what's worth training? <a class="learn" href="#" target="_blank" rel="noopener">Read how Hive builds useful models</a>.</p>
     <label for="own-preset">Kind of model</label><select id="own-preset"></select>
     <label for="own-dataset">Approved dataset</label><select id="own-dataset"></select>
     <label for="own-title">Title</label><input id="own-title" maxlength="80">
@@ -153,6 +154,7 @@ a{color:var(--honey)}
 <script>
 {
 const TOKEN = "__TOKEN__", SERVER = "__SERVER__";
+document.querySelectorAll("#learn-link, a.learn").forEach((a) => (a.href = SERVER + "/learn.html"));
 const $ = (s) => document.querySelector(s);
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const fmt = (n, d = 1) => Number(n || 0).toFixed(d);
