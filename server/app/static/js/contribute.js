@@ -208,7 +208,7 @@
   let catalog = null;
   async function setupVotes(jobs) {
     const cs = jobs.filter(j => j.kind === 'commons' && ['running', 'review', 'paused'].includes(j.status));
-    $('#vote-list').innerHTML = cs.length ? cs.map(j => `<li><span><a href="/model.html?id=${encodeURIComponent(j.id)}">${esc(j.title)}</a><br><span class="small mute"><span data-votes="${esc(j.id)}">${j.votes || 0}</span> votes</span></span><button class="btn btn-small" type="button" data-vote="${esc(j.id)}">Vote</button></li>`).join('') : '<li class="mute">No Commons models right now.</li>';
+    $('#vote-list').innerHTML = cs.length ? cs.map(j => `<li><span><a href="/model.html?id=${encodeURIComponent(j.id)}">${esc(j.title)}</a><br><span class="small mute"><span data-votes="${esc(j.id)}">${j.votes || 0}</span> votes${j.share != null ? ` · gets ${Math.round(j.share * 100)}% of Commons computers` : ""}</span></span><button class="btn btn-small" type="button" data-vote="${esc(j.id)}">Vote</button></li>`).join('') : '<li class="mute">No Commons models right now.</li>';
     const vote = async (id, msgEl) => {
       try {
         const r = await HiveID.signedFetch('/api/vote', { job: id });

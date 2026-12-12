@@ -25,6 +25,37 @@ VERIFY_OVERHEAD = 0.10
 NETWORK_SHARE = 0.15
 SPEND_MULTIPLIER = 1 + VERIFY_OVERHEAD + NETWORK_SHARE
 OPS_SHARE_CAP = 0.10  # network operations (verification, evaluation, screening) may use up to 10%, only when there is such work
+# Hive Commons computers are split by vote share. Once there are at least
+# COMMONS_CAP_MIN_MODELS models, none gets more than COMMONS_MAX_SHARE; the rest
+# goes to the others in proportion to their votes.
+COMMONS_MAX_SHARE = 0.25
+COMMONS_CAP_MIN_MODELS = 4
+
+
+def commons_shares(votes: dict) -> dict:
+    """{model id: votes} -> {model id: share of Commons computers}, summing to 1.
+    Shares follow votes; with no votes anywhere, models split evenly. Past the cap
+    threshold no model passes COMMONS_MAX_SHARE and the excess is spread by votes
+    (evenly among models with no votes, if only they are left)."""
+    ids = list(votes)
+    if not ids:
+        return {}
+    cap = COMMONS_MAX_SHARE if len(ids) >= COMMONS_CAP_MIN_MODELS else 1.0
+    cap = max(cap, 1 / len(ids))
+    share, free, left = {}, set(ids), 1.0
+    while free:
+        w = {i: max(0, votes[i] or 0) for i in free}
+        tot = sum(w.values())
+        want = {i: left * (w[i] / tot if tot else 1 / len(free)) for i in free}
+        over = {i for i in free if want[i] > cap + 1e-12}
+        if not over:
+            share.update(want)
+            break
+        for i in over:
+            share[i] = cap
+            left -= cap
+        free -= over
+    return share
 
 
 class RecipeError(ValueError):

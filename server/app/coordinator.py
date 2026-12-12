@@ -97,8 +97,9 @@ class Coordinator:
     def pick_job(self, ram_mb, exclude=(), archs=None):
         """Order: network operations work (verification, evaluation, screening) while it
         uses under OPS_SHARE_CAP of live capacity; then models members paid for; then
-        Hive Commons models chosen by member vote. Nobody, including the owner, gets
-        priority for their own research. Within a group, finish the round closest to done."""
+        Hive Commons models, where computers are split by vote share (recipes.commons_shares):
+        the model furthest below its share gets the next one. Nobody, including the owner,
+        gets priority for their own research. Otherwise finish the round closest to done."""
         now = time.time()
         live = {j["id"]: sum(1 for l in self.st(j["id"]).leases.values() if l["round"] == j["round"] and l["expires"] > now)
                 for j in self.s.all("jobs") if j.get("status") == "running"}
@@ -106,6 +107,8 @@ class Coordinator:
         ops_live = sum(n for jid, n in live.items() if (self.s.get("jobs", jid) or {}).get("kind") == "ops")
         ops_ok = ops_live / total < recipes.OPS_SHARE_CAP or ops_live == 0
         rank = {"ops": 2 if ops_ok else -1, "member": 1, "commons": 0}
+        shares = self.commons_shares()
+        commons_live = sum(live.get(i, 0) for i in shares) + 1  # counting the computer asking now
         best = None
         for j in self.s.all("jobs"):
             if j.get("status") != "running" or j["id"] in exclude:
@@ -115,10 +118,16 @@ class Coordinator:
             if recipes.memory_mb(j["recipe"]) > ram_mb:
                 continue
             need = j["recipe"]["train"]["updates_per_round"] - self.st(j["id"]).count - live[j["id"]]
-            score = (need > 0, rank.get(j.get("kind"), 0), j.get("votes", 0), -need if need > 0 else 0, -live[j["id"]])
+            behind = shares.get(j["id"], 0) * commons_live - live[j["id"]] if j.get("kind") == "commons" else 0
+            score = (need > 0, rank.get(j.get("kind"), 0), round(behind, 6), j.get("votes", 0), -need if need > 0 else 0, -live[j["id"]])
             if best is None or score > best[0]:
                 best = (score, j)
         return best[1] if best else None
+
+    def commons_shares(self):
+        """Target share of Commons computers for each running Commons model."""
+        return recipes.commons_shares({j["id"]: j.get("votes", 0) for j in self.s.all("jobs")
+                                       if j.get("status") == "running" and j.get("kind") == "commons"})
 
     def lease(self, job, pub):
         with self.lock:

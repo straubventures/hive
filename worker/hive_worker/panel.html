@@ -101,7 +101,7 @@ a{color:var(--honey)}
 
   <section>
     <h2>Vote for a Hive Commons model</h2>
-    <p class="small mute">One vote per member whose computer has helped. Most votes train first.</p>
+    <p class="small mute">One vote per member whose computer has helped. Computers are split by votes: more votes, more computers (no model gets more than a quarter once there are several).</p>
     <ul class="list" id="votes"><li class="mute">Loading…</li></ul>
     <p class="msg" id="vote-msg"></p>
     <h2 style="margin-top:22px">Invite friends, both get 100 credits</h2>
@@ -267,7 +267,7 @@ async function setupServerBits() {
   try {
     const jobs = await api("/api/jobs");
     const cs = jobs.filter((j) => j.kind === "commons" && ["running", "review", "paused"].includes(j.status));
-    $("#votes").innerHTML = cs.length ? cs.map((j) => `<li><span><a href="${esc(SERVER)}/model.html?id=${encodeURIComponent(j.id)}" target="_blank" rel="noopener">${esc(j.title)}</a><br><span class="small mute"><span data-votes="${esc(j.id)}">${j.votes || 0}</span> votes</span></span><button type="button" data-vote="${esc(j.id)}">Vote</button></li>`).join("") : '<li class="mute">No Commons models right now.</li>';
+    $("#votes").innerHTML = cs.length ? cs.map((j) => `<li><span><a href="${esc(SERVER)}/model.html?id=${encodeURIComponent(j.id)}" target="_blank" rel="noopener">${esc(j.title)}</a><br><span class="small mute"><span data-votes="${esc(j.id)}">${j.votes || 0}</span> votes${j.share != null ? ` · gets ${Math.round(j.share * 100)}% of Commons computers` : ""}</span></span><button type="button" data-vote="${esc(j.id)}">Vote</button></li>`).join("") : '<li class="mute">No Commons models right now.</li>';
     $("#don-target").innerHTML = '<option value="commons">Hive Commons (the network picks)</option>' + jobs.filter((j) => j.status === "running").map((j) => `<option value="${esc(j.id)}">${esc(j.title)}</option>`).join("");
   } catch (e) { $("#votes").innerHTML = `<li class="bad">${esc(e.message)}</li>`; }
   try {

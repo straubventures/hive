@@ -235,6 +235,8 @@ def pub_job(j, full=False):
     out["params"] = recipes.param_count(j["recipe"])
     out["memory_mb"] = recipes.memory_mb(j["recipe"])
     out["contributors"] = len(j.get("contributors", {}))
+    if j.get("kind") == "commons" and j.get("status") == "running":
+        out["share"] = round(coord.commons_shares().get(j["id"], 0), 4)  # share of Commons computers, by votes
     h = j.get("history", [])
     out["val_loss"] = h[-1]["val_loss"] if h else None
     if full:
@@ -566,7 +568,7 @@ async def donate(req: Request):
 
 @app.post("/api/vote")
 async def vote(req: Request):
-    """One vote per contributing member per Hive Commons model; more votes = trained sooner."""
+    """One vote per contributing member per Hive Commons model; computers are split by vote share."""
     pub, body = await signed(req)
     o = json.loads(body)
     ikey, cached = idem_get(pub, "/api/vote", o)
