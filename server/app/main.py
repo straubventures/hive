@@ -1048,6 +1048,27 @@ def _installer(req: Request, name: str) -> Response:
     return Response(text, media_type="text/plain; charset=utf-8")
 
 
+def _agent_doc(name: str, req: Request, ctype: str) -> Response:
+    text = (ROOT / "agents" / name).read_text().replace("__SERVER__", _origin(req))
+    return Response(text, media_type=ctype, headers={"Cache-Control": "public, max-age=300"})
+
+
+@app.get("/llms.txt")
+def llms_txt(req: Request):
+    """Guide for AI agents: how to put a computer to work on Hive and how to get models."""
+    return _agent_doc("llms.txt", req, "text/plain; charset=utf-8")
+
+
+@app.get("/agents.md")
+def agents_md(req: Request):
+    return _agent_doc("llms.txt", req, "text/markdown; charset=utf-8")
+
+
+@app.get("/skill/SKILL.md")
+def skill_md(req: Request):
+    return _agent_doc("SKILL.md", req, "text/markdown; charset=utf-8")
+
+
 @app.get("/install.sh")
 def install_sh(req: Request):
     return _installer(req, "install.sh")

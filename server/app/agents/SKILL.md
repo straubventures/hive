@@ -1,0 +1,37 @@
+---
+name: hive
+description: Put a computer's idle time to work training open AI models on the Hive volunteer network, check on it, vote, donate credits, or download Hive's public models. Use when the user wants a machine (e.g. a Mac mini or spare PC) to "do something productive", asks to join or manage Hive, or wants small open models.
+---
+
+# Hive
+
+Hive trains small open models on volunteers' computers. Helping earns credits; every trained model is public.
+
+## Before you install
+
+- Only install if the user asked for it or agrees. Say what you're doing.
+- Ask how much of the machine to share if they haven't said: gentle (default if you can't ask), recommended, or max (spare machines only).
+- Installs into ~/.hive and ~/.local/bin/hive only; no sudo.
+
+## Install and start
+
+    curl -fsSL __SERVER__/install.sh | sh -s -- --share recommended --service
+
+`--service` starts it at login and keeps it running. Use `--start` to just run it now. Repeat on each machine the user wants to use (e.g. over ssh).
+
+## Manage (add --json for machine-readable output)
+
+    hive status
+    hive setup --share gentle|recommended|max [--schedule always|idle|hours]
+    hive pause | hive resume | hive stop
+    hive projects
+    hive balance
+    hive vote PROJECT_ID          # after 500 credits of work
+    hive donate PROJECT_ID AMOUNT # that project trains first until the credits are used
+
+## Models
+
+    curl -fsSL __SERVER__/api/jobs                       # list projects
+    curl -fsSLO __SERVER__/api/jobs/PROJECT_ID/package.zip  # weights + runnable use.py
+
+Full guide: __SERVER__/llms.txt

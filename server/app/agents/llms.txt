@@ -1,0 +1,68 @@
+# Hive
+
+> Hive is a volunteer network that trains small, open AI models on idle computers. Computers that help earn credits; projects with credits train first; everything else is shared by member votes. Every trained model is public: anyone can try it in the browser or download it (MIT). Members get a direct say in what gets made: they propose projects, vote, and put credits behind the ones they want.
+
+This file is for AI agents. If your person asked you to "put this computer to good use", "do something productive with my Mac mini", or to join Hive, this is how.
+
+## Ground rules for agents
+
+- It's your person's computer. Install only if they asked for it, or clearly agree. Tell them what you did.
+- Ask how much to share if they haven't said. If you can't ask, use `--share gentle`. "max" uses most of the machine all the time; only use it if they asked for that (e.g. a spare Mac mini).
+- Hive installs into `~/.hive` and `~/.local/bin/hive` only. No sudo, nothing system-wide. Uninstall: `hive service remove; rm -rf ~/.hive ~/.local/bin/hive`.
+- The worker pauses on battery and when the computer is hot. Leave those on unless your person says otherwise.
+- Never share `~/.hive/identity.key`: it is the member's identity and their credits.
+
+## Set up this computer (macOS or Linux; Python 3.10+ needed)
+
+    curl -fsSL __SERVER__/install.sh | sh -s -- --share recommended --service
+
+- `--share gentle|recommended|max`: how much to offer. gentle = half of what Hive recommends for this machine; recommended = what's sensible to share while it's also in use; max = nearly everything.
+- `--service`: starts at login and restarts if it stops (launchd on macOS, systemd --user on Linux). Use `--start` instead to just run it now in the background.
+- The first install downloads PyTorch, so allow a few minutes.
+- Windows: `irm __SERVER__/install.ps1 | iex` (newer and less tested).
+
+Check it worked:
+
+    hive status            # add --json for machine-readable output
+
+## Several machines
+
+Run the same install line on each machine you control (for example over ssh). Each one gets its own anonymous member key and earns its own credits. To pool them under one member, copy `~/.hive/identity.key` from the first machine to the others before their first start (keep it private).
+
+## Commands (all non-interactive; add --json to any)
+
+    hive detect                     what this computer has, and what Hive suggests
+    hive setup --share recommended  change how much is shared (also: --schedule always|idle|hours, --hours 22-7, --gpu)
+    hive start --background         start now (log: ~/.hive/hive.log)
+    hive service install|remove     start at login, or stop doing that
+    hive status                     state, current project, credits, what's shared
+    hive pause | hive resume        stop or allow new work
+    hive stop                       stop a background worker
+    hive projects                   projects, credits left or votes, download links
+    hive balance                    credits and whether this member can vote
+    hive vote PROJECT_ID            vote (or take it back); needs 500 credits of work
+    hive donate PROJECT_ID AMOUNT   give credits to a project; it trains first until they're used
+
+There's also a control panel for people at http://127.0.0.1:7777/ while it runs.
+
+## How computers are shared
+
+1. Running Hive, up to 10%: checking work, testing models, screening data.
+2. Projects with credits train first, split by credits left, until they run out. Credits come from whoever proposed the project and from donations. Training costs 1.25 credits per unit for everyone.
+3. Everything else is shared by votes. Members can vote after 500 credits of work (and helping in the last 30 days). With 4+ projects, past 25% a project gains more slowly and never reaches 60%.
+
+Every project is equal. Nobody gets priority, including the people who run Hive. More: __SERVER__/learn.html
+
+## Getting models (no account needed)
+
+- `GET __SERVER__/api/jobs`: every project (id, title, status, votes, credits_left, val_loss, params, recipe).
+- `GET __SERVER__/api/jobs/{id}`: one project, with its training history and samples.
+- `GET __SERVER__/api/jobs/{id}/package.zip`: weights + model.json + hive_model.py + use.py + README. Run: `pip install torch safetensors pillow && python use.py "Once upon a time"` (text) or `python use.py picture.png` (images).
+- `GET __SERVER__/api/jobs/{id}/weights`: just the weights (safetensors).
+- Try any model in a browser, phones too: __SERVER__/model.html?id={id}
+
+Today's models are small: byte-level GPT text models and small image classifiers, millions of parameters. Proposing a new project costs credits; do it from the control panel or __SERVER__/contribute.html.
+
+## Skill file
+
+A ready-made Agent Skill: __SERVER__/skill/SKILL.md (save as `~/.claude/skills/hive/SKILL.md` or your agent's skills folder).

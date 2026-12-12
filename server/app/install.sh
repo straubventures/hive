@@ -2,6 +2,22 @@
 # Hive installer. Installs into ~/.hive (nothing outside your home folder, no sudo)
 # and adds a `hive` command. Read it first if you like.
 set -eu
+# Unattended use (scripts, AI agents):  curl -fsSL __SERVER__/install.sh | sh -s -- --share recommended --start
+#   --share gentle|recommended|max   how much of this computer to offer (default: you choose in the panel)
+#   --start                          start in the background right away
+#   --service                        start by itself at login and keep running (implies --start)
+SHARE=""; START=""; SERVICE=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --share) SHARE="${2:-}"; shift ;;
+    --share=*) SHARE="${1#*=}" ;;
+    --start) START=1 ;;
+    --service) SERVICE=1 ;;
+    --yes|-y) ;;
+  esac
+  shift
+done
+if [ -z "$SHARE" ] && { [ -n "$START" ] || [ -n "$SERVICE" ]; }; then SHARE="gentle"; fi
 SERVER="__SERVER__"
 SRC_SHA="__SHA__"
 HOME_DIR="${HIVE_HOME:-$HOME/.hive}"
@@ -37,6 +53,10 @@ ln -sf "$HOME_DIR/venv/bin/hive" "$BIN_DIR/hive"
 if [ -n "${HIVE_REF:-}" ]; then "$HOME_DIR/venv/bin/hive" --ref "$HIVE_REF" --setup-only >/dev/null 2>&1 || true; fi
 
 say "Hive is installed."
+HIVE="$HOME_DIR/venv/bin/hive"
+if [ -n "$SHARE" ]; then "$HIVE" setup --share "$SHARE"; fi
+if [ -n "$SERVICE" ]; then "$HIVE" service install; "$HIVE" status; exit 0; fi
+if [ -n "$START" ]; then "$HIVE" start --background; exit 0; fi
 case ":$PATH:" in
   *":$BIN_DIR:"*) echo "Start it any time with:  hive" ;;
   *) echo "Start it with:  $BIN_DIR/hive"

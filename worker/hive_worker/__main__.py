@@ -1,9 +1,23 @@
 """hive — lend this computer's idle time to train open research models.
 
-  hive            start the worker and open the control panel
-  hive detect     print what this computer has and what Hive suggests
-  hive --no-open  start without opening a browser
-  hive --ref CODE you were invited by a friend (both of you get a bonus)
+  hive                         start the worker and open the control panel
+  hive --no-open               start without opening a browser
+  hive --ref CODE              you were invited by a friend (both of you get a bonus)
+
+Without a browser (for scripts and AI agents; add --json to any of these):
+  hive detect                  what this computer has and what Hive suggests
+  hive setup --share gentle|recommended|max [--schedule always|idle|hours] [--hours 22-7] [--gpu]
+  hive start --background      run in the background (log in ~/.hive/hive.log)
+  hive service install|remove  start by itself at login and keep running (launchd / systemd)
+  hive status                  what it's doing, credits, what it's sharing
+  hive pause | hive resume     stop or allow new work
+  hive stop                    stop the background worker
+  hive projects                projects, their credits or votes, and download links
+  hive balance                 your credits, and whether you can vote
+  hive vote PROJECT_ID         vote (or take back a vote) once you have 500 credits of work
+  hive donate PROJECT_ID N     give N credits to a project; it trains first until they're used
+
+Guide for agents: https://thehivenet.web.app/llms.txt
 """
 import json, sys, time, threading, webbrowser
 from . import config
@@ -17,6 +31,19 @@ def main():
         from .detect import detect
         print(json.dumps(detect(), indent=2)); return
     config.ensure()
+    from . import agent_cli
+    if args and args[0] in agent_cli.COMMANDS:
+        try:
+            agent_cli.COMMANDS[args[0]](args[1:])
+        except Exception as e:  # one clean line (or JSON), never a traceback
+            msg = str(e).split(": ", 1)[-1] if str(e)[:3].isdigit() else str(e)
+            print(json.dumps({"ok": False, "error": msg}) if "--json" in args else f"hive: {msg}", file=sys.stderr)
+            sys.exit(1)
+        return
+    if args and args[0] == "start":
+        if agent_cli.start(args[1:]):
+            return
+        args = args[1:] + ["--no-open"] if "--open" not in args else args[1:]
     if "--ref" in args and args.index("--ref") + 1 < len(args):
         st = config.settings(); st["ref"] = args[args.index("--ref") + 1].strip().lower()[:10]; config.save_settings(st)
     if "--setup-only" in args:

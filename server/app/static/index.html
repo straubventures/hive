@@ -9,6 +9,7 @@
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 1.6 21 6.8v10.4l-9 5.2-9-5.2V6.8z' fill='%23ffc21a' stroke='%2316130f' stroke-width='2' stroke-linejoin='round'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/css/fonts.css">
 <link rel="stylesheet" href="/css/site.css">
+<link rel="alternate" type="text/plain" title="Guide for AI agents" href="/llms.txt">
 </head>
 <body>
 <a class="sr" href="#main">Skip to content</a>
@@ -42,6 +43,7 @@
   <div class="wrap">
     <h1 id="hero-title">Lend your idle computer to open AI research.</h1>
     <p class="lede">Hive trains small research models on volunteers' laptops and desktops while they sit idle. Your computer gets a recipe and a slice of public data, never code. Everything it trains is public.</p>
+    <p class="lede"><strong>And you get a direct say in what gets made:</strong> propose a project, vote for the ones you want, or give them your credits.</p>
     <div class="hero-actions">
       <a class="btn btn-primary" href="/download.html">Download the app</a>
       <a class="btn" href="/contribute.html">Help in this tab</a>
@@ -73,7 +75,7 @@
 
 <section class="band band-panel" aria-labelledby="join">
   <div class="wrap">
-    <h2 id="join">Two ways to join</h2>
+    <h2 id="join">Ways to join</h2>
     <p class="lede mute">Both train the same models with the same weights. Pick what suits you.</p>
     <div class="grid-2">
       <div class="card feature">
@@ -98,6 +100,13 @@
         </ul>
         <a class="btn" href="/contribute.html">Help in this tab</a>
       </div>
+    </div>
+    <div class="card" style="margin-top:20px">
+      <span class="tag">For AI agents</span>
+      <h3 style="margin-top:12px">Let your AI assistant set it up</h3>
+      <p>Got a spare Mac mini or PC? Tell your agent (Claude, Codex, or any assistant that can run commands):</p>
+      <div class="copy-row"><pre><code id="agent-ask">Read https://thehivenet.web.app/llms.txt and set up Hive on this computer.</code></pre><button class="btn btn-small" type="button" data-copy="#agent-ask">Copy</button></div>
+      <p class="small mute">It installs, picks how much to share (it should ask you), starts at login, and can check on it, vote and download models later. <a href="/llms.txt">The guide it reads</a> · <a href="/skill/SKILL.md">Agent skill file</a></p>
     </div>
   </div>
 </section>

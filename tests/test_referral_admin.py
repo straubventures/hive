@@ -122,3 +122,11 @@ def test_admin_two_step_sign_in(monkeypatch):
         c.post("/api/admin/login", json={"token": "dev-admin", "code": "123456"})
     assert c.post("/api/admin/login", json={"token": "dev-admin", "code": mfa.code_at(secret, now + 1)}).status_code == 429
     main.store.delete("meta", "mfa-owner")
+
+
+def test_agent_guides():
+    r = c.get("/llms.txt")
+    assert r.status_code == 200 and "install.sh | sh -s -- --share" in r.text and "__SERVER__" not in r.text
+    s = c.get("/skill/SKILL.md").text
+    assert s.startswith("---\nname: hive\n") and "__SERVER__" not in s
+    assert "--service" in c.get("/install.sh").text
