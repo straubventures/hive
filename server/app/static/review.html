@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Review datasets · Hive</title>
+<meta name="description" content="Hive dataset review.">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 1.6 21 6.8v10.4l-9 5.2-9-5.2V6.8z' fill='%23ffc21a' stroke='%2316130f' stroke-width='2' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/css/fonts.css">
+<link rel="stylesheet" href="/css/site.css">
+</head>
+<body>
+<a class="sr" href="#main">Skip to content</a>
+<header class="site-head">
+  <div class="wrap">
+    <a class="wordmark" href="/" aria-label="Hive home"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 1.6 21 6.8v10.4l-9 5.2-9-5.2V6.8z" fill="#ffc21a" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg><span>Hive</span></a>
+    <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav">Menu</button>
+    <nav class="site-nav" id="site-nav" aria-label="Main">
+      <a href="/models.html">Models</a>
+      <a href="/datasets.html">Datasets</a>
+      <a href="/ledger.html">Ledger</a>
+      <a href="/credits.html">Credits</a>
+      <a href="/safety.html">Safety</a>
+      <a href="/privacy.html">Privacy</a>
+      <a class="btn btn-tab" href="/contribute.html">Help in this tab</a>
+      <a class="btn btn-primary" href="/download.html">Download</a>
+    </nav>
+  </div>
+</header>
+<main id="main">
+<section class="page-head">
+  <div class="wrap">
+    <h1>Review datasets</h1>
+    <p>Look at what's really inside before anything trains on it. Your decision and note are published on the dataset page with your reviewer name. <a href="/admin.html">Back to the review console</a></p>
+  </div>
+</section>
+<section class="band"><div class="wrap" id="rv" aria-live="polite"><p class="loading">Loading…</p></div></section>
+</main>
+<footer class="site-foot">
+  <div class="wrap">
+    <nav aria-label="Footer">
+      <a href="/rules.html">Rules</a>
+      <a href="/privacy.html">Privacy</a>
+      <a href="/safety.html">Safety</a>
+      <a href="/credits.html">Credits</a>
+      <a class="small" href="/admin.html">Admin</a>
+    </nav>
+    <p>Open source · No accounts · No tracking</p>
+  </div>
+</footer>
+<script src="/js/site.js"></script>
+<script>
+(() => {
+  const H = Hive, esc = H.esc, box = document.getElementById("rv");
+  const token = sessionStorage.getItem("hive-admin") || "";
+  const auth = { Authorization: "Bearer " + token };
+  const call = (p, o = {}) => H.api(p, Object.assign({}, o, { headers: Object.assign({}, auth, o.headers || {}) }));
+  const signIn = (why) => box.innerHTML = `<p class="alert">${esc(why)}</p><p><a class="btn btn-primary" href="/admin.html">Sign in on the review console</a></p><p class="small mute">Then come back to this page.</p>`;
+  if (!token) return signIn("You need to sign in first (token + code from your authenticator app).");
+
+  const screen = (s) => {
+    const list = Array.isArray(s) ? s : s ? [s] : [];
+    const bad = list.flatMap((x) => (x.blocked || []).concat(x.warnings || x.flags || []));
+    return bad.length ? `<p class="alert small">Automated checks raised: ${esc(bad.join("; "))}</p>` : '<p class="ok-msg small">Automated checks: nothing found.</p>';
+  };
+  const decide = (kind, id, extra = "") => `<form class="decide" data-kind="${kind}" data-id="${esc(id)}" style="margin-top:12px">
+      <div class="field"><label>Public note (why you decided)</label><textarea name="notes" maxlength="600" style="min-height:56px"></textarea></div>${extra}
+      <div class="actions"><button class="btn btn-primary" type="button" data-d="approve">Approve</button><button class="btn btn-danger" type="button" data-d="reject">Reject</button></div>
+      <p class="msg small" aria-live="polite"></p></form>`;
+
+  function images(p) {
+    const wrap = document.createElement("div");
+    wrap.style.cssText = "display:grid;grid-template-columns:repeat(auto-fill,minmax(72px,1fr));gap:8px";
+    for (const im of p.images) {
+      const fig = document.createElement("figure"); fig.style.margin = 0;
+      const cv = document.createElement("canvas"); cv.width = im.w; cv.height = im.h;
+      cv.style.cssText = "width:100%;image-rendering:pixelated;border-radius:4px;background:#000";
+      const raw = Uint8Array.from(atob(im.px), (ch) => ch.charCodeAt(0)), d = cv.getContext("2d").createImageData(im.w, im.h), n = im.w * im.h;
+      for (let i = 0; i < n; i++) { for (let c = 0; c < 3; c++) d.data[i * 4 + c] = raw[(im.c === 1 ? 0 : c) * n + i]; d.data[i * 4 + 3] = 255; }
+      cv.getContext("2d").putImageData(d, 0, 0);
+      const cap = document.createElement("figcaption"); cap.className = "small mute"; cap.textContent = "label: " + ((p.labels || [])[im.label] ?? im.label);
+      fig.append(cv, cap); wrap.appendChild(fig);
+    }
+    return wrap;
+  }
+
+  async function load() {
+    let q;
+    try { q = await call("/api/admin/queue"); } catch (e) { return e.status === 401 ? signIn("Your sign-in has expired.") : (box.innerHTML = `<p class="alert">${esc(e.message)}</p>`); }
+    const ds = q.datasets, rq = q.requests;
+    let html = `<h2>Datasets to approve <span class="mute">${ds.length}</span></h2>`;
+    html += ds.length ? ds.map((d) => `<article class="card" style="margin-bottom:20px">
+        <h3 style="margin-top:0">${esc(d.name)}</h3>
+        <p class="small mute">${esc(d.kind)} · ${H.bytes(d.size)} in ${H.num(d.shards.length)} pieces · licence: ${esc(d.license)} · <a href="${esc(d.source_url)}" target="_blank" rel="noopener noreferrer">source</a> · <a href="/datasets.html#${encodeURIComponent(d.id)}">public page</a></p>
+        <p>${esc(d.description)}</p>
+        ${screen(d.screen)}
+        ${d.status === "notice" ? `<p class="note small">Approved; in its public notice period until ${esc(H.date(d.notice_until))}. You can still reject it.</p>` : ""}
+        <details data-preview="${esc(d.id)}"><summary class="btn btn-small" style="display:inline-flex">Look inside</summary><div class="pv" style="margin-top:12px"><p class="loading">Loading samples…</p></div></details>
+        ${decide("dataset", d.id, d.status === "review" && q.owner ? '<div class="field"><label>Public notice before use</label><select name="notice_days"><option value="7" selected>7 days</option><option value="0">None (owner only)</option></select></div>' : "")}
+      </article>`).join("") : '<p class="empty">Nothing waiting.</p>';
+    html += `<h2 style="margin-top:36px">Suggestions from members <span class="mute">${rq.length}</span></h2>
+      <p class="small mute">Members only send a link. Check the source yourself (it opens in a new tab), then accept or reject. Accepted suggestions are fetched, cleaned and uploaded by the owner.</p>`;
+    html += rq.length ? rq.map((r) => `<article class="card" style="margin-bottom:20px">
+        <h3 style="margin-top:0">${esc(r.name)}</h3>
+        <p class="small mute">${esc(r.kind)} · licence: ${esc(r.license)} · <a href="${esc(r.source_url || r.url)}" target="_blank" rel="noopener noreferrer">${esc(r.source_url || r.url)}</a></p>
+        <p>${esc(r.description)}</p>${screen(r.screen)}${decide("request", r.id)}</article>`).join("") : '<p class="empty">No suggestions waiting.</p>';
+    box.innerHTML = html;
+  }
+
+  box.addEventListener("toggle", async (e) => {
+    const det = e.target; if (!det.dataset || !det.dataset.preview || !det.open || det.dataset.loaded) return;
+    det.dataset.loaded = 1;
+    const pv = det.querySelector(".pv");
+    try {
+      const p = await call("/api/admin/dataset/" + encodeURIComponent(det.dataset.preview) + "/preview");
+      if (p.excerpts) pv.innerHTML = '<p class="small mute">Random excerpts from the start, middle and end, including the held-out test piece.</p>' + p.excerpts.map((t) => `<pre style="white-space:pre-wrap;max-height:220px;overflow:auto">${esc(t)}</pre>`).join("");
+      else { pv.innerHTML = '<p class="small mute">24 random images with their labels.</p>'; pv.appendChild(images(p)); }
+    } catch (err) { pv.innerHTML = `<p class="alert">${esc(err.message)}</p>`; }
+  }, true);
+
+  box.addEventListener("click", async (e) => {
+    const b = e.target.closest("button[data-d]"); if (!b) return;
+    const f = b.closest(".decide"), msg = f.querySelector(".msg");
+    if (b.dataset.d === "reject" && !b.dataset.sure) { b.dataset.sure = 1; b.textContent = "Click again to reject"; return; }
+    const body = { kind: f.dataset.kind, id: f.dataset.id, decision: b.dataset.d, notes: f.querySelector("[name=notes]").value };
+    const nd = f.querySelector("[name=notice_days]"); if (nd) body.notice_days = +nd.value;
+    f.querySelectorAll("button").forEach((x) => x.disabled = true);
+    try { await call("/api/admin/review", { json: body }); msg.className = "msg small ok-msg"; msg.textContent = "Done."; setTimeout(load, 700); }
+    catch (err) { msg.className = "msg small alert"; msg.textContent = err.message; f.querySelectorAll("button").forEach((x) => x.disabled = false); }
+  });
+  load();
+})();
+</script>
+</body>
+</html>

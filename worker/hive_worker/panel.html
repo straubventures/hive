@@ -241,7 +241,7 @@ function render(st) {
   $("#use").classList.toggle("idle", !u.active);
   if (u.active) {
     $("#use-bar").style.width = Math.min(100, u.cpu_pct) + "%";
-    $("#use-text").textContent = u.paused ? "Paused · using no processor time" : `Training is using ${fmt(u.cpu_pct, 0)}% of your computer's processor and ${fmt(u.ram_gb, 1)} GB of memory${st.settings.gpu && det && det.found.gpu.kind ? ", plus the graphics chip" : ""}.`;
+    $("#use-text").textContent = u.paused ? "Paused · using no processor time" : `Training is using ${fmt(u.cpu_pct, 0)}% of your computer's processor and ${fmt(u.ram_gb, 1)} GB of memory${st.settings.ram_gb ? ` (you offered up to ${fmt(st.settings.ram_gb, 1)} GB)` : ""}${st.settings.gpu && det && det.found.gpu.kind ? ", plus the graphics chip" : ""}.${st.settings.ram_gb && u.ram_gb < st.settings.ram_gb / 2 ? " Today's models are small, so they only need this much; what you offered lets your computer take on bigger models when they come." : ""}`;
   }
   const L = s.last;
   if (L && L.task_id !== session.lastKey && L.accepted !== undefined) {

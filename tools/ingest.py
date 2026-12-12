@@ -52,6 +52,12 @@ def idx(raw):
 def main():
     server, tok = sys.argv[1].rstrip("/"), sys.argv[2]
     H = {"Authorization": f"Bearer {tok}"}
+    if requests.get(f"{server}/api/admin/me", headers=H).status_code == 401:  # production: two-step sign-in
+        code = input("6-digit code from your authenticator app: ").strip()
+        r = requests.post(f"{server}/api/admin/login", json={"token": tok, "code": code})
+        if not r.ok or "session" not in r.json():
+            sys.exit(f"sign-in failed: {r.text} (turn on two-step sign-in on the admin page first)")
+        H = {"Authorization": f"Bearer {r.json()['session']}"}
 
     def reg(meta, val, shards, notes):
         requests.post(f"{server}/api/admin/dataset", json=meta, headers=H).raise_for_status()

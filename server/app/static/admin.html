@@ -37,9 +37,16 @@
 </section>
 <section class="band">
   <div class="wrap">
-    <form id="login" class="row" style="max-width:640px" hidden>
-      <div class="grow"><label for="tok">Admin token</label><input id="tok" type="password" autocomplete="off" spellcheck="false" required></div>
-      <button class="btn btn-primary" type="submit">Sign in</button>
+    <form id="login" style="max-width:640px" hidden>
+      <div class="field" id="tok-row"><label for="tok">Admin token</label><input id="tok" type="password" autocomplete="off" spellcheck="false" required></div>
+      <div id="enroll" hidden class="card" style="margin-bottom:16px">
+        <h3 style="margin-top:0">Turn on two-step sign-in</h3>
+        <p class="small">Admins sign in with their token and a 6-digit code from an authenticator app (Google Authenticator, 1Password, Authy, Microsoft Authenticator…). Scan this with the app on your phone:</p>
+        <div id="qr" style="max-width:220px;background:#fff;padding:6px;border-radius:6px"></div>
+        <p class="small mute">Can't scan? Type this key into the app: <code id="mfa-secret"></code></p>
+      </div>
+      <div class="field" id="code-row" hidden><label for="code">6-digit code from your authenticator app</label><input id="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,7}" maxlength="7" style="max-width:200px"></div>
+      <button class="btn btn-primary" type="submit" id="login-btn">Sign in</button>
     </form>
     <div id="login-msg" aria-live="polite" style="margin-top:12px"></div>
     <div id="who" class="row" style="justify-content:space-between;align-items:center;margin-bottom:24px" hidden>
@@ -67,27 +74,47 @@
 (() => {
   const H = Hive, esc = H.esc, KEY = "hive-admin";
   const $ = (s) => document.querySelector(s);
-  let token = localStorage.getItem(KEY) || "", me = null;
+  localStorage.removeItem(KEY); // older versions kept the bare token here
+  let token = sessionStorage.getItem(KEY) || "", me = null, rawTok = "";
   const auth = () => ({ Authorization: "Bearer " + token });
   const call = (path, opts = {}) => H.api(path, Object.assign({}, opts, { headers: Object.assign(auth(), opts.headers || {}) }));
 
   function showLogin(msg) {
     $("#login").hidden = false; $("#who").hidden = true; $("#console").innerHTML = "";
+    $("#tok-row").hidden = false; $("#enroll").hidden = true; $("#code-row").hidden = true; $("#code").required = false; rawTok = "";
     $("#login-msg").innerHTML = msg ? `<p class="alert">${esc(msg)}</p>` : "";
   }
   async function start() {
     if (!token) return showLogin();
     try { me = await call("/api/admin/me"); }
-    catch (e) { localStorage.removeItem(KEY); token = ""; return showLogin(e.status === 401 ? "That token isn't valid." : e.message); }
+    catch (e) { sessionStorage.removeItem(KEY); token = ""; return showLogin(e.status === 401 ? "Please sign in again." : e.message); }
     $("#login").hidden = true; $("#login-msg").innerHTML = ""; $("#who").hidden = false;
     $("#who-name").textContent = me.owner ? "the owner" : me.name;
     load();
   }
-  $("#login").addEventListener("submit", (e) => {
-    e.preventDefault(); token = $("#tok").value.trim(); $("#tok").value = "";
-    localStorage.setItem(KEY, token); start();
+  $("#login").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!rawTok) rawTok = $("#tok").value.trim();
+    const code = $("#code").value.trim(), btn = $("#login-btn");
+    btn.disabled = true; $("#login-msg").innerHTML = "";
+    try {
+      // Local dev accepts the bare token; production always asks for a code.
+      if (!code && await H.api("/api/admin/me", { headers: { Authorization: "Bearer " + rawTok } }).then(() => true, () => false)) {
+        token = rawTok; sessionStorage.setItem(KEY, token); $("#tok").value = ""; btn.disabled = false; return start();
+      }
+      const r = await H.api("/api/admin/login", { json: { token: rawTok, code } });
+      if (r.session) { token = r.session; sessionStorage.setItem(KEY, token); $("#tok").value = $("#code").value = ""; rawTok = ""; btn.disabled = false; return start(); }
+      $("#tok-row").hidden = true; $("#code-row").hidden = false; $("#code").required = true; $("#code").focus();
+      if (r.enroll) { $("#enroll").hidden = false; $("#qr").innerHTML = r.qr_svg; $("#mfa-secret").textContent = r.secret.replace(/(.{4})/g, "$1 ").trim(); btn.textContent = "Turn on and sign in"; }
+      else btn.textContent = "Sign in";
+    } catch (err) {
+      $("#code").value = "";
+      $("#login-msg").innerHTML = `<p class="alert">${esc(err.message)}</p>`;
+      if (err.status === 401 && !code) rawTok = "";
+    }
+    btn.disabled = false;
   });
-  $("#logout").addEventListener("click", () => { localStorage.removeItem(KEY); token = ""; me = null; showLogin(); });
+  $("#logout").addEventListener("click", () => { H.api("/api/admin/logout", { method: "POST", headers: auth() }).catch(() => {}); sessionStorage.removeItem(KEY); token = ""; me = null; showLogin(); });
   $("#refresh").addEventListener("click", () => load());
 
   const screenInfo = (s) => {
@@ -157,6 +184,7 @@
         ${decide("dataset", d.id, [["approve", "Approve", "btn-primary"], ["reject", "Reject", "btn-danger", "Reject this dataset?"]],
           `<div class="field" style="max-width:220px"><label for="nd-${esc(d.id)}">Public notice (days)</label><input id="nd-${esc(d.id)}" name="notice_days" type="number" min="0" max="60" step="1" value="7"></div>`)}
       </article>`).join(""), "No datasets awaiting approval.");
+    html = `<p><a class="btn btn-honey" href="/review.html">Review datasets (look inside first) →</a></p>` + html;
     if (owner) html += sec("Open flags", q.flags.length, q.flags.map((f) => `
       <article class="q-item">
         <h3>Flag on <a href="/model.html?id=${encodeURIComponent(f.target)}">${esc(f.target)}</a></h3>
@@ -174,12 +202,12 @@
           <p class="small mute">Upload a plain-text file (books, articles, transcripts you have the right to share). It's cleaned to plain ASCII, split into 1 MB shards (the first 250 KB is held out for testing), and every shard is screened for explicit content and personal data. It then waits in <b>Datasets awaiting approval</b> below, where you approve it with a public notice period. Image data: use <code>tools/ingest.py</code>.</p>
           <form id="ds-form">
             <div class="grid-2">
-              <div class="field"><label for="ds-id">Short id</label><input id="ds-id" required pattern="[a-z0-9][a-z0-9-]{1,63}" placeholder="e.g. fairy-tales"></div>
-              <div class="field"><label for="ds-name">Name (public)</label><input id="ds-name" required minlength="3" maxlength="120"></div>
+              <div class="field"><label for="ds-name">Dataset title <span class="small mute">(what the data is, not your name)</span></label><input id="ds-name" required minlength="3" maxlength="120" placeholder="e.g. Grimm's Fairy Tales (Project Gutenberg)"></div>
+              <div class="field"><label for="ds-id">Short id for links <span class="small mute">(made from the title; lowercase)</span></label><input id="ds-id" required pattern="[a-z0-9][a-z0-9-]{1,63}" placeholder="e.g. grimm-fairy-tales"></div>
               <div class="field"><label for="ds-license">License</label><input id="ds-license" required placeholder="e.g. Public domain (US), CC BY 4.0"></div>
               <div class="field"><label for="ds-src">Source link</label><input id="ds-src" type="url" required placeholder="https://"></div>
             </div>
-            <div class="field"><label for="ds-desc">Description (public)</label><textarea id="ds-desc" required minlength="30" maxlength="1200" style="min-height:64px"></textarea></div>
+            <div class="field"><label for="ds-desc">What's in it and where it came from <span class="small mute">(public)</span></label><textarea id="ds-desc" required minlength="30" maxlength="1200" style="min-height:64px"></textarea></div>
             <div class="field"><label for="ds-file">Text file (.txt, up to 200 MB)</label><input id="ds-file" type="file" accept=".txt,text/plain" required></div>
             <button class="btn btn-primary" type="submit">Upload and screen</button>
             <div class="prog" style="height:8px;background:var(--soft);margin:10px 0"><i id="ds-bar" style="display:block;height:100%;width:0;background:var(--honey)"></i></div>
@@ -189,6 +217,8 @@
           <form id="site"><div class="field"><label for="surl">Support link (https)</label><input id="surl" type="url" placeholder="https://ko-fi.com/…"></div><button class="btn btn-primary" type="submit">Save</button><div id="site-msg" aria-live="polite" style="margin-top:10px"></div></form></div>
       </div></section>`;
     box.innerHTML = html;
+    if (owner) { const n = $("#ds-name"), i = $("#ds-id"); i.oninput = () => (i.dataset.touched = 1);
+      n.oninput = () => { if (!i.dataset.touched) i.value = n.value.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64); }; }
     loadAdmins();
     if (owner) { H.api("/api/config").then((c) => { $("#surl").value = c.support_url || ""; }).catch(() => {}); }
   }

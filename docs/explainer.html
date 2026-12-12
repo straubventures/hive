@@ -1,0 +1,362 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How Hive builds useful models</title>
+<meta name="claude:search" content="An illustrated explainer of how the Hive volunteer training network works: people lend computer time, earn credits, vote, and models train for everyone to use. Includes a live vote-share simulator, what makes a small model truly valuable, a proposal checklist and worked examples. Honey-yellow and black honeycomb style.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@700;800&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#14110d);--panel:light-dark(#faf8f4,#1d1914);--ink:light-dark(#16130f,#efe9df);--mute:light-dark(#5f584f,#a99f92);--soft:light-dark(#e4dfd6,#352e26);--honey:#ffc21a;--hsoft:light-dark(#fff3cf,#2b2312);--acc:light-dark(#d9480f,#ff7a3d);--ok:light-dark(#1f6b3a,#6fd39a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16.5px/1.6 Inter,system-ui,-apple-system,"Segoe UI",sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:Archivo,Inter,system-ui,sans-serif;line-height:1.05;margin:0 0 .5em}
+h1{font-size:clamp(34px,5.4vw,52px);font-weight:800}
+h2{font-size:clamp(26px,3.6vw,38px);font-weight:800}
+h3{font-size:20px;font-weight:700;line-height:1.2}
+p{margin:0 0 1em;max-width:68ch}
+a{color:inherit}
+.band{padding-block:clamp(32px,5vw,72px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1240px;margin:0 auto}
+.panel{background:var(--panel)}
+.honey{background:var(--honey);color:#16130f}
+.ink{background:#16130f;color:#efe9df}
+.ink .mute{color:#b8ad9f}
+.mute{color:var(--mute)}
+.lead{font-size:19px}
+.grid{display:grid;gap:clamp(20px,3vw,40px);grid-template-columns:minmax(0,1fr)}
+@media(min-width:860px){.g2{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.g3{grid-template-columns:repeat(3,minmax(0,1fr))}.hero{grid-template-columns:minmax(0,5fr) minmax(0,6fr);align-items:center}}
+nav.scroll{display:flex;gap:6px;overflow-x:auto;padding:10px max(5vw,16px);border-bottom:1px solid var(--soft);background:var(--bg)}
+nav.scroll a{flex:none;text-decoration:none;padding:10px 12px;border-radius:6px;font-weight:500;font-size:15px;min-height:44px;display:flex;align-items:center}
+nav.scroll a:hover{background:var(--panel)}
+@media(min-width:900px){nav.scroll{position:sticky;top:0;z-index:5}}
+svg text{font-family:Archivo,Inter,sans-serif}
+.loop{width:100%;height:auto;display:block}
+.card{border:2px solid var(--ink);border-radius:10px;padding:20px;background:var(--bg)}
+.ink .card{border-color:#efe9df;background:#1d1914}
+.tag{display:inline-block;font-size:13px;font-weight:600;padding:2px 10px;border-radius:999px;background:var(--hsoft);margin-bottom:10px}
+.split{display:flex;height:56px;border-radius:8px;overflow:hidden;border:2px solid var(--ink);margin:16px 0 8px}
+.split div{display:flex;align-items:center;padding:0 12px;font-weight:600;font-size:14px;white-space:nowrap;overflow:hidden}
+.legend{display:flex;flex-wrap:wrap;gap:6px 22px;font-size:15px}
+.sim-row{display:grid;grid-template-columns:minmax(0,9em) minmax(0,1fr) 3.4em;gap:10px;align-items:center;margin:8px 0}
+.sim-row .bar{height:22px;background:var(--soft);border-radius:4px;overflow:hidden}
+.sim-row .bar i{display:block;height:100%;background:var(--honey);transition:width .25s}
+.sim-row .bar i.cap{background:var(--acc)}
+.sim-row b{text-align:end;font-variant-numeric:tabular-nums}
+.sim-row input{width:100%}
+input[type=range]{accent-color:#d9480f;height:44px}
+button{font:600 15px Inter,sans-serif;min-height:44px;padding:0 16px;border-radius:6px;border:2px solid var(--ink);background:var(--bg);color:var(--ink);cursor:pointer}
+button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+button:focus-visible,a:focus-visible,input:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+.btns{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+.vs li{margin:0 0 10px}
+ul,ol{padding-left:1.2em;margin:0 0 1em}
+.check{list-style:none;padding:0;counter-reset:c}
+.check li{display:grid;grid-template-columns:36px minmax(0,1fr);gap:12px;margin:0 0 16px}
+.check li::before{content:"";width:28px;height:28px;border:2px solid #16130f;border-radius:6px;background:#fff;margin-top:2px}
+.steps{display:grid;gap:10px}
+.step{display:grid;grid-template-columns:minmax(0,11em) minmax(0,1fr);gap:14px;align-items:center}
+.step .bar{height:34px;background:var(--honey);border-radius:6px;display:flex;align-items:center;padding:0 10px;font-weight:600;font-size:14px;color:#16130f;white-space:nowrap}
+.big{font-family:Archivo,Inter,sans-serif;font-weight:800;font-size:clamp(30px,4vw,44px);line-height:1}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--soft);vertical-align:top}
+th{font-weight:600}
+.small{font-size:14px}
+footer{font-size:14px}
+@media(max-width:600px){.step{grid-template-columns:minmax(0,1fr)}.sim-row{grid-template-columns:minmax(0,1fr) 3.4em}.sim-row .bar{grid-column:1/-1;grid-row:2}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+</style>
+</head>
+<body>
+
+<header class="band">
+  <div class="wrap grid hero">
+    <div>
+      <h1>How Hive builds useful models</h1>
+      <p class="lead">Thousands of ordinary computers each train a small piece of a model. Nobody owns the result: every model's weights are public, and anyone can try it on a phone or download it.</p>
+      <p class="mute">The honest version: Hive won't out-build the big AI labs on giant chatbots. It can build small, focused models that the big labs never will, on open data, for the people who need them.</p>
+    </div>
+    <svg class="loop" viewBox="0 0 560 470" role="img" aria-label="The Hive loop: lend your computer, earn credits, propose and vote, models train, everyone uses them, then more people lend their computers.">
+      <defs>
+        <linearGradient id="hx" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffd24d"/><stop offset="1" stop-color="#f5ad00"/></linearGradient>
+        <marker id="ar" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
+      </defs>
+      <g id="hexes"></g>
+    </svg>
+  </div>
+</header>
+
+<nav class="scroll" aria-label="Sections">
+  <a href="#split">Where computers go</a><a href="#output">What you get</a><a href="#value">What's worth training</a><a href="#ideas">Ideas</a><a href="#checklist">Checklist</a><a href="#examples">Examples</a><a href="#grow">Start tiny</a><a href="#limits">Limits today</a>
+</nav>
+
+<section class="band panel" id="split">
+  <div class="wrap grid g2">
+    <div>
+      <h2>Where the computers go</h2>
+      <p>Every piece of work a volunteer's computer does goes to one of three places, in this order.</p>
+      <div class="split" aria-hidden="true">
+        <div style="width:10%;background:#16130f;color:#efe9df">≤10%</div>
+        <div style="width:45%;background:#ffc21a;color:#16130f">Members' models</div>
+        <div style="width:45%;background:var(--hsoft)">Hive Commons</div>
+      </div>
+      <p class="small mute">Example split. The real one changes with demand.</p>
+      <ol class="vs">
+        <li><strong>Network upkeep, up to 10%:</strong> checking other people's work, testing finished models, screening datasets. Only while there is some.</li>
+        <li><strong>Models members paid for</strong> with credits they earned. Earn 1 credit per unit of work, spend 1.25 (the extra pays for checking and the Commons).</li>
+        <li><strong>Hive Commons models</strong>, picked by member vote, get everything left over. Nobody gets priority for their own research, including the people who run Hive.</li>
+      </ol>
+      <p><strong>Votes cost real work.</strong> A member can vote once their computer has earned 60 credits by helping, and their votes count only while they've helped in the last 30 days. Wiping your browser and starting over doesn't give you more votes; it just starts you at zero.</p>
+    </div>
+    <div class="card">
+      <h3>Try it: how votes become computers</h3>
+      <p class="small mute">Commons computers are split by each model's share of the votes. Once there are 4 or more models, none gets more than 25%; the rest is shared by votes.</p>
+      <div class="btns" role="group" aria-label="Examples">
+        <button type="button" data-p="one">One model</button>
+        <button type="button" data-p="race" aria-pressed="true">Close race</button>
+        <button type="button" data-p="fav">One favourite</button>
+      </div>
+      <div id="sim"></div>
+      <p class="small mute" id="simnote"></p>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="output">
+  <div class="wrap">
+    <h2>What you get at the end</h2>
+    <p class="lead">A trained model that belongs to everyone. Not only to whoever paid for it, and not to Hive.</p>
+    <div class="grid g3">
+      <div class="card"><span class="tag">On any phone</span><h3>Try it in the browser</h3><p>Every model page has a Try it panel that runs the model on your own device. Text models get a box to start some writing; image models let you draw or pick a photo. Nothing you type or draw is sent anywhere.</p></div>
+      <div class="card"><span class="tag">For builders</span><h3>Download the model</h3><p>One zip: the weights, a model card (settings and labels), the model code in plain PyTorch, a ready-to-run script and a README. Free to use, commercially or not, under the MIT licence.</p></div>
+      <div class="card"><span class="tag">For checking</span><h3>The full record</h3><p>The training curve (how it did on test data it never trained on, round by round), the dataset it learned from, who approved it and why, and a SHA-256 fingerprint so you know the weights are the real ones.</p></div>
+    </div>
+    <div class="grid g2" style="margin-top:32px">
+      <div>
+        <h3>Can a model learn from several datasets?</h3>
+        <p>Today, each model learns from exactly one approved dataset. Mixing several (say, 70% of one and 30% of another) is possible and planned, but not built yet. Until then, the way to combine sources is to have them cleaned into one new dataset, which goes through the same screening and review.</p>
+      </div>
+      <div>
+        <h3>Who gets the weights?</h3>
+        <p>Everyone, always, while it trains and after. Paying credits decides <em>what</em> gets trained and how soon, not who may use the result. That's the trade: you get a model you couldn't afford alone, and the world gets it too.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band ink" id="value">
+  <div class="wrap">
+    <h2>What makes a model worth training here</h2>
+    <p class="lead">At Hive's size, the data and the purpose matter far more than raw scale.</p>
+    <div class="grid g2">
+      <div class="card">
+        <h3>Not a good fit</h3>
+        <ul>
+          <li>Another general chatbot. Big labs spend billions on those; a volunteer network can't catch up and doesn't need to.</li>
+          <li>Models with no clear user ("it would be cool").</li>
+          <li>Data that's private, scraped without permission, or about real people.</li>
+          <li>Anything whose success you can't measure.</li>
+        </ul>
+      </div>
+      <div class="card" style="border-color:#ffc21a">
+        <h3>A great fit</h3>
+        <ul>
+          <li><strong>Small and focused:</strong> does one job well, small enough to run offline on a cheap phone.</li>
+          <li><strong>Open data is the advantage:</strong> a carefully cleaned public dataset nobody has trained on for this purpose.</li>
+          <li><strong>Public interest:</strong> useful to people commercial products overlook.</li>
+          <li><strong>Measurable:</strong> a held-out test set says plainly whether it got better.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="ideas">
+  <div class="wrap">
+    <h2>The kinds of models that fit</h2>
+    <div class="grid g3" id="ideasgrid"></div>
+    <p class="small mute" style="margin-top:16px">Ideas, not promises. Some need an architecture Hive doesn't have yet (see Limits today).</p>
+  </div>
+</section>
+
+<section class="band honey" id="checklist">
+  <div class="wrap grid g2">
+    <div>
+      <h2>Before you propose a model</h2>
+      <p>A proposal that answers these gets approved faster and is far more likely to end up useful.</p>
+    </div>
+    <ol class="check">
+      <li><div><strong>Who uses it, for what?</strong> One sentence: "A teacher scans a handwritten worksheet and gets the letters as text."</div></li>
+      <li><div><strong>Open, licensed data.</strong> A dataset Hive already has, or a public link with a licence that allows training. Members suggest datasets by link; admins screen and review them.</div></li>
+      <li><div><strong>A test you can pass or fail.</strong> Accuracy on held-out examples, or loss on test data it never trained on, with a target ("90% of letters right").</div></li>
+      <li><div><strong>Fits volunteers' computers.</strong> Millions of parameters, not billions. The proposal page shows memory per worker; keep it well under a laptop's.</div></li>
+      <li><div><strong>Works where it's needed.</strong> If users are on phones or offline, size it to run there. Hive's Try it panel already runs models on phones.</div></li>
+      <li><div><strong>Start tiny.</strong> Ask for a small first version. If the curve keeps falling, propose the bigger one with proof.</div></li>
+    </ol>
+  </div>
+</section>
+
+<section class="band" id="examples">
+  <div class="wrap">
+    <h2>Three proposals that would work today</h2>
+    <p class="small mute">Worked examples to copy from. Sizes are rough.</p>
+    <div class="grid g3" id="exgrid"></div>
+  </div>
+</section>
+
+<section class="band panel" id="grow">
+  <div class="wrap grid g2">
+    <div>
+      <h2>Start tiny, prove the curve, then scale</h2>
+      <p>The cheapest way to waste a network's time is to start big. Each step only happens if the one before it showed the model learning on test data it never trained on.</p>
+      <p>Because every round's result is public, anyone can see whether a model is worth its next step, and vote accordingly.</p>
+    </div>
+    <div class="steps" id="steps"></div>
+  </div>
+</section>
+
+<section class="band" id="limits">
+  <div class="wrap grid g2">
+    <div>
+      <h2>What Hive can't do yet</h2>
+      <p>Better to say it plainly than oversell.</p>
+    </div>
+    <ul class="vs">
+      <li><strong>Two model types today:</strong> a small text model that reads and writes one byte at a time, and a small image classifier. Adding a new type means a new worker release that volunteers choose to install; a recipe can never contain code.</li>
+      <li><strong>Small models:</strong> millions of parameters. Good for focused jobs, not for open-ended conversation.</li>
+      <li><strong>One dataset per model</strong> for now (mixes are planned).</li>
+      <li><strong>Slow and steady:</strong> volunteer computers come and go, so training takes longer than in a data centre. Rounds are checked, so a missing computer only delays, never breaks.</li>
+      <li><strong>Sound and other inputs</strong> work only once turned into images (for example a spectrogram) by the dataset's cleaning step.</li>
+    </ul>
+  </div>
+</section>
+
+<footer class="band ink">
+  <div class="wrap">
+    <p class="big">Lend a little. Get a model for everyone.</p>
+    <p class="mute">Hive is open source (MIT). Members are anonymous; every model, dataset, vote count and credit movement is public.</p>
+  </div>
+</footer>
+
+<script>
+{
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+// ---- hero: the loop, as honeycomb cells ----
+const steps = [
+  ["Lend", "your computer", "tab or app"],
+  ["Earn", "credits", "1 per unit"],
+  ["Propose", "& vote", "pick what trains"],
+  ["Train", "pieces in parallel", "checked, averaged"],
+  ["Use", "try or download", "free for all"]
+];
+const cx = 280, cy = 238, R = 168, hr = 70;
+const pts = steps.map((_, i) => { const a = -Math.PI / 2 + i * 2 * Math.PI / steps.length; return [cx + R * Math.cos(a), cy + R * Math.sin(a)]; });
+const hex = (x, y, r) => Array.from({ length: 6 }, (_, k) => { const a = Math.PI / 6 + k * Math.PI / 3; return `${(x + r * Math.cos(a)).toFixed(1)},${(y + r * Math.sin(a)).toFixed(1)}`; }).join(" ");
+let g = `<polygon points="${hex(cx, cy, 64)}" fill="var(--hsoft)" stroke="var(--ink)" stroke-width="2"/>
+  <text x="${cx}" y="${cy - 4}" text-anchor="middle" font-size="22" font-weight="800" fill="var(--ink)">Hive</text>
+  <text x="${cx}" y="${cy + 20}" text-anchor="middle" font-size="14" fill="var(--mute)">open models</text>`;
+pts.forEach(([x, y], i) => {
+  const [nx, ny] = pts[(i + 1) % pts.length];
+  const dx = nx - x, dy = ny - y, L = Math.hypot(dx, dy), ux = dx / L, uy = dy / L;
+  const sx = x + ux * (hr + 6), sy = y + uy * (hr + 6), ex = nx - ux * (hr + 10), ey = ny - uy * (hr + 10);
+  const mx = (sx + ex) / 2 + uy * 18, my = (sy + ey) / 2 - ux * 18;
+  g += `<path d="M${sx.toFixed(1)} ${sy.toFixed(1)}Q${mx.toFixed(1)} ${my.toFixed(1)} ${ex.toFixed(1)} ${ey.toFixed(1)}" fill="none" stroke="currentColor" stroke-width="2.5" marker-end="url(#ar)" style="color:var(--ink)"/>`;
+});
+pts.forEach(([x, y], i) => {
+  const [a, b, c] = steps[i];
+  g += `<polygon points="${hex(x + 4, y + 6, hr)}" fill="#16130f" opacity=".18"/>
+    <polygon points="${hex(x, y, hr)}" fill="url(#hx)" stroke="#16130f" stroke-width="2.5"/>
+    <text x="${x}" y="${y - 8}" text-anchor="middle" font-size="22" font-weight="800" fill="#16130f">${a}</text>
+    <text x="${x}" y="${y + 13}" text-anchor="middle" font-size="13" font-weight="700" fill="#16130f">${b}</text>
+    <text x="${x}" y="${y + 31}" text-anchor="middle" font-size="12" fill="#4a3a10">${c}</text>`;
+});
+document.getElementById("hexes").innerHTML = g;
+
+// ---- vote-share simulator (same rule as the server) ----
+const CAP = 0.25, CAP_MIN = 4;
+function shares(v) {
+  const ids = Object.keys(v); if (!ids.length) return {};
+  const cap = Math.max(ids.length >= CAP_MIN ? CAP : 1, 1 / ids.length);
+  const out = {}; let free = new Set(ids), left = 1;
+  while (free.size) {
+    const f = [...free], tot = f.reduce((s, i) => s + v[i], 0);
+    const want = Object.fromEntries(f.map((i) => [i, left * (tot ? v[i] / tot : 1 / f.length)]));
+    const over = f.filter((i) => want[i] > cap + 1e-12);
+    if (!over.length) { Object.assign(out, want); break; }
+    over.forEach((i) => { out[i] = cap; left -= cap; free.delete(i); });
+  }
+  return { out, cap };
+}
+const presets = {
+  one: [["Story writer", 12]],
+  race: [["Story writer", 9], ["Digit reader", 7], ["Letter reader", 5], ["Recipe helper", 3], ["Bird-call sorter", 2]],
+  fav: [["Letter reader", 40], ["Story writer", 4], ["Digit reader", 3], ["Recipe helper", 2], ["Bird-call sorter", 2], ["Poem writer", 1]]
+};
+let models = presets.race.map((m) => m.slice());
+const sim = document.getElementById("sim"), note = document.getElementById("simnote");
+function render() {
+  sim.innerHTML = models.map(([n, v], i) => `<div class="sim-row">
+    <label for="v${i}">${esc(n)}<br><span class="small mute"><span id="vn${i}">${v}</span> votes</span></label>
+    <div class="bar"><i id="b${i}"></i></div><b id="p${i}"></b>
+    <input id="v${i}" type="range" min="0" max="60" value="${v}" data-i="${i}" aria-label="Votes for ${esc(n)}" style="grid-column:1/-1">
+  </div>`).join("");
+  update();
+}
+function update() {
+  const v = Object.fromEntries(models.map(([n, x], i) => [i, x]));
+  const { out, cap } = shares(v);
+  let capped = 0;
+  models.forEach((m, i) => {
+    const s = out[i] || 0, isCap = models.length >= CAP_MIN && Math.abs(s - cap) < 1e-9 && cap < 1;
+    if (isCap) capped++;
+    const b = document.getElementById("b" + i);
+    b.style.width = (s * 100).toFixed(1) + "%"; b.className = isCap ? "cap" : "";
+    document.getElementById("p" + i).textContent = Math.round(s * 100) + "%";
+    document.getElementById("vn" + i).textContent = m[1];
+  });
+  note.textContent = models.length < CAP_MIN
+    ? (models.length === 1 ? "With only one Commons model, it gets all the Commons computers." : "With fewer than 4 models there's no cap: shares follow votes exactly.")
+    : capped ? `${capped === 1 ? "One model hits" : capped + " models hit"} the 25% cap (shown in orange); the extra goes to the others by their votes.` : "No model is over 25%, so shares follow votes exactly.";
+}
+sim.addEventListener("input", (e) => { const i = e.target.dataset.i; if (i == null) return; models[i][1] = +e.target.value; update(); });
+document.querySelectorAll("[data-p]").forEach((b) => b.addEventListener("click", () => {
+  document.querySelectorAll("[data-p]").forEach((x) => x.setAttribute("aria-pressed", x === b));
+  models = presets[b.dataset.p].map((m) => m.slice()); render();
+}));
+render();
+
+// ---- ideas ----
+const ideas = [
+  ["Local languages", "Autocomplete and spelling help for languages with little online text, trained on public-domain books, community records and openly licensed writing."],
+  ["Accessibility", "Handwriting readers, sign-shape recognisers and simple text tools that run offline, for people that big products don't prioritise."],
+  ["Nature", "Image classifiers for plants, insects or bird-call spectrograms from openly licensed citizen-science collections, usable in the field without signal."],
+  ["Open science", "Small models that tag or sort open-access research abstracts, so volunteers and clinics can find relevant studies faster."],
+  ["Education", "Digit and letter readers for checking worksheets, or tiny writing models that help children practise stories."],
+  ["On-device helpers", "Anything that must work on a cheap phone with no internet: small, fast and private by design."]
+];
+document.getElementById("ideasgrid").innerHTML = ideas.map(([t, d]) => `<div class="card"><h3>${t}</h3><p style="margin:0">${d}</p></div>`).join("");
+
+// ---- worked examples ----
+const ex = [
+  { t: "Handwritten letter reader", k: "Image classifier", who: "Teachers and parents checking worksheets; anyone digitising handwritten forms.", data: "An openly licensed set of handwritten letters (28×28 grayscale), 26 classes.", test: "Accuracy on held-out letters; target 90%.", size: "About 0.4M parameters. Runs instantly on a phone; draw a letter in Try it." },
+  { t: "Bedtime story writer", k: "Text model", who: "Kids practising reading; parents who want a fresh short story.", data: "A public collection of simple children's stories, cleaned to plain text.", test: "Loss on test stories it never trained on keeps falling; samples read as sentences.", size: "About 3.3M parameters (4 layers, width 256). Writes in the browser on a phone." },
+  { t: "Garden bird-call sorter", k: "Image classifier on sound pictures", who: "Hobbyists and schools logging birds without an internet connection.", data: "Openly licensed recordings of 10 common species, turned into 32×32 spectrogram images by the cleaning step.", test: "Accuracy on held-out recordings from different recorders; target 80%.", size: "About 0.5M parameters. Upload a spectrogram picture in Try it." }
+];
+document.getElementById("exgrid").innerHTML = ex.map((e) => `<div class="card"><span class="tag">${e.k}</span><h3>${e.t}</h3>
+  <p class="small"><strong>Who it's for:</strong> ${e.who}</p>
+  <p class="small"><strong>Data:</strong> ${e.data}</p>
+  <p class="small"><strong>Test:</strong> ${e.test}</p>
+  <p class="small" style="margin:0"><strong>Size:</strong> ${e.size}</p></div>`).join("");
+
+// ---- start tiny ----
+const grow = [["Pilot", 10, "0.5M params · a few hours"], ["Prove it", 30, "2M · if the curve keeps falling"], ["Grow", 60, "about 10M · if volunteers' memory allows"], ["Polish", 100, "final size · ship to phones"]];
+document.getElementById("steps").innerHTML = grow.map(([n, w, d]) => `<div class="step"><strong>${n}</strong><div><div class="bar" style="width:${Math.max(w, 34)}%"></div><span class="small mute">${d}</span></div></div>`).join("");
+}
+</script>
+</body>
+</html>

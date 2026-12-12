@@ -7,7 +7,7 @@ from fastapi.responses import Response, FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from hive_core import recipes, signing
 from hive_core.signing import sha256, fingerprint
-from . import screen
+from . import screen, mfa
 from .store import from_env
 from .coordinator import Coordinator
 from .events import Outbox
@@ -16,6 +16,9 @@ ROOT = Path(__file__).resolve().parent
 if os.environ.get("HIVE_BUCKET") and not (os.environ.get("HIVE_ADMIN_TOKEN") and os.environ.get("HIVE_SERVER_KEY")):
     raise SystemExit("production needs HIVE_ADMIN_TOKEN and HIVE_SERVER_KEY secrets")
 ADMIN_TOKEN = os.environ.get("HIVE_ADMIN_TOKEN", "dev-admin")
+# Admins sign in with their token AND an authenticator-app code. On by default in
+# production (where the real token is set); local dev accepts the bare token.
+MFA_REQUIRED = os.environ.get("HIVE_ADMIN_MFA", "1" if "HIVE_ADMIN_TOKEN" in os.environ else "0") == "1"
 FIRST_WORK_BONUS = 50.0
 BONUS_AFTER = 1
 # Referrals: when someone you invited has done REFERRAL_AFTER credits of accepted
@@ -132,9 +135,38 @@ async def signed(req: Request) -> tuple[str, bytes]:
     return pub, body
 
 
-def admin_id(auth: str | None):
+def _token_identity(tok: str):
+    """(name, id) for a real admin token, else None."""
+    if tok and secrets.compare_digest(tok, ADMIN_TOKEN):
+        return "owner", "owner"
+    if tok:
+        a = store.get("meta", "admin-" + sha256(tok.encode())[:32])
+        if a:
+            return a["name"], a["id"]
+    return None
+
+
+def _session_key(tok: str) -> str:
+    return "sess-" + sha256(("hive-session:" + tok).encode())[:40]
+
+
+def _identity(auth: str | None):
+    """Who is calling: from a signed-in session, or (dev only) from the bare token."""
     tok = (auth or "").removeprefix("Bearer ").strip()
-    return "admin-" + sha256(tok.encode())[:32] if tok else None
+    if not tok:
+        return None
+    s = store.get("meta", _session_key(tok))
+    if s and s["exp"] > time.time():
+        if s["aid"] == "owner":
+            return "owner", "owner"
+        a = store.get("meta", s["aid"])  # removed admins lose their sessions at once
+        return (a["name"], a["id"]) if a else None
+    return None if MFA_REQUIRED else _token_identity(tok)
+
+
+def admin_id(auth: str | None):
+    i = _identity(auth)
+    return i[1] if i else None
 
 
 def passed_screening(kind, item) -> bool:
@@ -150,14 +182,58 @@ def passed_screening(kind, item) -> bool:
 def admin(auth: str | None, owner_only=False) -> str:
     """Owner token comes from the environment; other admins get tokens the owner issues.
     Only a hash of each admin token is stored."""
-    tok = (auth or "").removeprefix("Bearer ").strip()
-    if tok and secrets.compare_digest(tok, ADMIN_TOKEN):
-        return "owner"
-    if not owner_only and tok:
-        a = store.get("meta", "admin-" + sha256(tok.encode())[:32])
-        if a:
-            return a["name"]
-    raise HTTPException(401, "admin only")
+    i = _identity(auth)
+    if i and (i[1] == "owner" or not owner_only):
+        return i[0]
+    raise HTTPException(401, "admin only: sign in again" if MFA_REQUIRED else "admin only")
+
+
+@app.post("/api/admin/login")
+async def admin_login(req: Request):
+    """Step 1: token (+ code). First time: returns a QR code to add Hive to an authenticator
+    app; the first correct code turns two-step sign-in on. Returns a 12-hour session."""
+    o = await req.json()
+    ident = _token_identity(str(o.get("token") or "").strip())
+    if not ident:
+        await asyncio.sleep(0.4)
+        raise HTTPException(401, "That token isn't valid.")
+    name, aid = ident
+    key = "mfa-" + aid
+    m = store.get("meta", key) or {"id": key, "last": 0, "fails": 0, "locked": 0}
+    if m.get("locked", 0) > time.time():
+        raise HTTPException(429, f"Too many wrong codes. Try again in {int((m['locked'] - time.time()) // 60) + 1} minutes.")
+    secret = m.get("secret") or m.get("pending")
+    if not secret:
+        m["pending"] = secret = mfa.new_secret()
+        store.put("meta", key, m)
+    code = str(o.get("code") or "")
+    if not code:
+        if m.get("secret"):
+            return {"need_code": True}
+        uri = mfa.otpauth(secret, "owner" if aid == "owner" else name)
+        return {"enroll": True, "secret": secret, "otpauth": uri, "qr_svg": mfa.qr_svg(uri)}
+    step = mfa.check(secret, code, m.get("last", 0))
+    if step is None:
+        m["fails"] = m.get("fails", 0) + 1
+        if m["fails"] >= mfa.MAX_FAILS:
+            m["fails"], m["locked"] = 0, time.time() + mfa.LOCK_S
+        store.put("meta", key, m)
+        raise HTTPException(401, "That code isn't right. Use the newest code from your authenticator app.")
+    if not m.get("secret"):
+        m["secret"] = m.pop("pending")
+    m.update(last=step, fails=0, locked=0)
+    store.put("meta", key, m)
+    sess = secrets.token_urlsafe(32)
+    store.put("meta", _session_key(sess), {"id": _session_key(sess), "aid": aid, "exp": time.time() + mfa.SESSION_S})
+    return {"session": sess, "name": name, "owner": aid == "owner", "expires_in": mfa.SESSION_S}
+
+
+@app.post("/api/admin/logout")
+def admin_logout(authorization: str | None = Header(None)):
+    tok = (authorization or "").removeprefix("Bearer ").strip()
+    if tok:
+        store.delete("meta", _session_key(tok))
+    return {"ok": True}
 
 
 @app.get("/api/admin/me")
@@ -199,7 +275,7 @@ async def vote_remove(aid: str, req: Request, authorization: str | None = Header
     (votes.add if (await req.json()).get("remove", True) else votes.discard)(me)
     votes &= {"owner"} | {a["id"] for a in _admins()}  # removed admins' votes stop counting
     if len(votes) >= _removal_needed(aid):
-        store.delete("meta", aid)
+        store.delete("meta", aid); store.delete("meta", "mfa-" + aid)
         for other in _admins():  # their own votes on others go too
             if aid in other.get("remove_votes", []):
                 other["remove_votes"].remove(aid); store.put("meta", other["id"], other)
@@ -226,6 +302,7 @@ def remove_admin(aid: str, authorization: str | None = Header(None)):
     admin(authorization, owner_only=True)
     if aid.startswith("admin-"):
         store.delete("meta", aid)
+        store.delete("meta", "mfa-" + aid)
     return {"ok": True}
 
 
@@ -725,6 +802,41 @@ def queue(authorization: str | None = Header(None)):
             "datasets": [pub_dataset(d) for d in store.all("datasets") if d["status"] in ("review", "notice") and ok("dataset", d)],
             "flags": [f for f in store.all("flags") if f["status"] == "open"] if owner else [],
             "owner": owner}
+
+
+@app.get("/api/admin/dataset/{did}/preview")
+def dataset_preview(did: str, authorization: str | None = Header(None)):
+    """What reviewers look at before approving: text excerpts from across the dataset,
+    or a grid of sample images with their labels."""
+    admin(authorization)
+    d = store.get("datasets", did)
+    if not d:
+        raise HTTPException(404)
+    shards = d.get("shards", [])
+    pick = [d["val_shard"]] if d.get("val_shard") else []
+    if shards:
+        idx = sorted({0, len(shards) // 3, (2 * len(shards)) // 3, len(shards) - 1})
+        pick += [shards[i] for i in idx]
+    out = {"id": did, "kind": d["kind"], "shards": len(shards), "screen": d.get("screen")}
+    rnd = __import__("random").Random(did)
+    if d["kind"] == "text":
+        ex = []
+        for sh in pick:
+            raw = blobs.get(sh["blob"])
+            for _ in range(2):
+                a = rnd.randrange(0, max(1, len(raw) - 900))
+                ex.append(raw[a:a + 900].decode("ascii", "replace"))
+        out["excerpts"] = ex
+    else:
+        import base64, numpy as np
+        from safetensors.numpy import load as np_load
+        t = np_load(blobs.get(pick[-1]["blob"]))
+        x, y = t["x"], t["y"]
+        ids = rnd.sample(range(len(x)), min(24, len(x)))
+        out["images"] = [{"c": int(x.shape[1]), "h": int(x.shape[2]), "w": int(x.shape[3]), "label": int(y[i]),
+                          "px": base64.b64encode(np.ascontiguousarray(x[i]).astype(np.uint8).tobytes()).decode()} for i in ids]
+        out["labels"] = d.get("labels")
+    return out
 
 
 @app.post("/api/admin/review")

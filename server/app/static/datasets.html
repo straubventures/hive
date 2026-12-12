@@ -46,7 +46,7 @@
     <form class="card" id="sug" style="margin-top:24px;max-width:720px">
       <h3>Suggest a dataset</h3>
       <p class="small mute">Share a link to public data you think a model should learn from. You don't upload anything: if it's accepted, a reviewer fetches it, cleans it and screens every piece. Open to members whose computer has helped (up to 3 open suggestions each).</p>
-      <label for="sug-name">Name</label><input id="sug-name" required minlength="3" maxlength="120">
+      <label for="sug-name">Dataset title <span class="small mute">(what the data is, not your name; you stay anonymous)</span></label><input id="sug-name" required minlength="3" maxlength="120" placeholder="e.g. Wikipedia articles about birds">
       <label for="sug-kind">Kind</label><select id="sug-kind"><option value="text">Text</option><option value="image">Images with labels</option></select>
       <label for="sug-url">Link to the source (https)</label><input id="sug-url" type="url" required placeholder="https://">
       <label for="sug-license">License</label><input id="sug-license" required placeholder="e.g. Public domain, CC BY 4.0">

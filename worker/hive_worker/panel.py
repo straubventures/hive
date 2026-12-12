@@ -24,7 +24,7 @@ def usage(worker):
         if ps is None:
             ps = _cpu[p.pid] = psutil.Process(p.pid); ps.cpu_percent(None)
         cpu = ps.cpu_percent(None) / (psutil.cpu_count() or 1)
-        return {"active": True, "cpu_pct": round(cpu, 1), "ram_gb": round(ps.memory_info().rss / 2**30, 2),
+        return {"active": True, "cpu_pct": round(cpu, 1), "ram_gb": round(sum(x.memory_info().rss for x in [ps] + ps.children(recursive=True)) / 2**30, 2),
                 "paused": ps.status() == psutil.STATUS_STOPPED}
     except Exception:
         return {"active": False}

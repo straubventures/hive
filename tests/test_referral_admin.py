@@ -96,3 +96,29 @@ def test_votes_cost_real_work():
     assert r.status_code == 200 and r.json() == {"votes": 1, "voted": True}
     w = main.store.get("workers", pf); w["last_work"] = int(time.time()) - 31 * 86400; main.store.put("workers", pf, w)
     assert main.coord.active_votes(main.store.get("jobs", "vote-job")) == 0  # inactive keys stop counting
+
+
+def test_admin_two_step_sign_in(monkeypatch):
+    from app import mfa
+    monkeypatch.setattr(main, "MFA_REQUIRED", True)
+    assert c.get("/api/admin/me", headers=OWNER).status_code == 401  # bare token no longer enough
+    assert c.post("/api/admin/login", json={"token": "wrong"}).status_code == 401
+    r = c.post("/api/admin/login", json={"token": "dev-admin"}).json()
+    assert r["enroll"] and "<svg" in r["qr_svg"]
+    secret = r["secret"]
+    assert c.post("/api/admin/login", json={"token": "dev-admin", "code": "000000"}).status_code == 401
+    now = int(time.time() // 30)
+    good = mfa.code_at(secret, now)
+    r = c.post("/api/admin/login", json={"token": "dev-admin", "code": good}).json()
+    sess = {"Authorization": "Bearer " + r["session"]}
+    assert c.get("/api/admin/me", headers=sess).json()["owner"] is True
+    # the same code can't be used twice
+    assert c.post("/api/admin/login", json={"token": "dev-admin", "code": good}).status_code == 401
+    assert c.post("/api/admin/login", json={"token": "dev-admin"}).json() == {"need_code": True}
+    c.post("/api/admin/logout", headers=sess)
+    assert c.get("/api/admin/me", headers=sess).status_code == 401
+    # five wrong codes lock sign-in for a while
+    for _ in range(5):
+        c.post("/api/admin/login", json={"token": "dev-admin", "code": "123456"})
+    assert c.post("/api/admin/login", json={"token": "dev-admin", "code": mfa.code_at(secret, now + 1)}).status_code == 429
+    main.store.delete("meta", "mfa-owner")
