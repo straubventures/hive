@@ -1,5 +1,6 @@
 """Recipe schema. A recipe is data: which approved architecture, which approved
 dataset, and numeric settings inside hard limits. Anything else is rejected."""
+import math
 from dataclasses import dataclass
 
 # Hard limits keep every job small enough for an ordinary home computer.
@@ -26,40 +27,58 @@ NETWORK_SHARE = 0.15
 SPEND_MULTIPLIER = 1 + VERIFY_OVERHEAD + NETWORK_SHARE
 OPS_SHARE_CAP = 0.10  # network operations (verification, evaluation, screening) may use up to 10%, only when there is such work
 # Hive Commons computers are split by vote share. Once there are at least
-# COMMONS_CAP_MIN_MODELS models, none gets more than COMMONS_MAX_SHARE; the rest
-# goes to the others in proportion to their votes.
-COMMONS_MAX_SHARE = 0.25
+# COMMONS_CAP_MIN_MODELS models, a soft cap applies: a share follows votes exactly up
+# to COMMONS_SOFT_START, then bends smoothly toward COMMONS_CEILING and never reaches
+# it. A model far ahead keeps getting more as its lead grows, just more slowly, and the
+# others always keep a part. What a capped model gives up goes to the rest by votes.
+COMMONS_SOFT_START = 0.25
+COMMONS_CEILING = 0.60
+COMMONS_CAP_MIN_MODELS = 4
 # Votes cost real work, so one person can't wipe their browser and vote again:
 # a key can vote after VOTE_AFTER_WORK credits of accepted work, and its votes
 # count only while it has helped within VOTE_ACTIVE_DAYS.
 VOTE_AFTER_WORK = 60.0
 VOTE_ACTIVE_DAYS = 30
-COMMONS_CAP_MIN_MODELS = 4
+
+
+def soft_cap(p: float, start=None, ceiling=None) -> float:
+    """p below `start` is unchanged; above it, rises with slope 1 at `start` and
+    approaches `ceiling` asymptotically."""
+    start = COMMONS_SOFT_START if start is None else start
+    ceiling = COMMONS_CEILING if ceiling is None else ceiling
+    if p <= start:
+        return p
+    room = ceiling - start
+    return start + room * (1 - math.exp(-(p - start) / room))
 
 
 def commons_shares(votes: dict) -> dict:
     """{model id: votes} -> {model id: share of Commons computers}, summing to 1.
-    Shares follow votes; with no votes anywhere, models split evenly. Past the cap
-    threshold no model passes COMMONS_MAX_SHARE and the excess is spread by votes
-    (evenly among models with no votes, if only they are left)."""
+    Shares follow votes; with no votes anywhere, models split evenly. With enough
+    models, shares above COMMONS_SOFT_START are softened (soft_cap) and the freed
+    capacity is spread over the others by votes (evenly if none of them has votes)."""
     ids = list(votes)
     if not ids:
         return {}
-    cap = COMMONS_MAX_SHARE if len(ids) >= COMMONS_CAP_MIN_MODELS else 1.0
-    cap = max(cap, 1 / len(ids))
+    w = {i: max(0, votes[i] or 0) for i in ids}
+    if len(ids) < COMMONS_CAP_MIN_MODELS:
+        tot = sum(w.values())
+        return {i: (w[i] / tot if tot else 1 / len(ids)) for i in ids}
     share, free, left = {}, set(ids), 1.0
     while free:
-        w = {i: max(0, votes[i] or 0) for i in free}
-        tot = sum(w.values())
+        tot = sum(w[i] for i in free)
         want = {i: left * (w[i] / tot if tot else 1 / len(free)) for i in free}
-        over = {i for i in free if want[i] > cap + 1e-12}
+        over = {i for i in free if want[i] > COMMONS_SOFT_START + 1e-12}
         if not over:
             share.update(want)
             break
-        for i in over:
-            share[i] = cap
-            left -= cap
+        for i in over:  # fix the softened share of the leaders, then re-split the rest
+            share[i] = soft_cap(want[i])
+            left -= share[i]
         free -= over
+    if not free:  # everyone was over the start (can't happen with 4+ models, but stay exact)
+        t = sum(share.values())
+        share = {i: v / t for i, v in share.items()}
     return share
 
 

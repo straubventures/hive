@@ -115,7 +115,7 @@ footer{font-size:14px}
     </div>
     <div class="card">
       <h3>Try it: how votes become computers</h3>
-      <p class="small mute">Commons computers are split by each model's share of the votes. Once there are 4 or more models, none gets more than 25%; the rest is shared by votes.</p>
+      <p class="small mute">Commons computers are split by each model's share of the votes. Once there are 4 or more models, a soft cap applies: past 25%, more votes still mean more computers but less and less, never reaching 60%, so the others always keep a part.</p>
       <div class="btns" role="group" aria-label="Examples">
         <button type="button" data-p="one">One model</button>
         <button type="button" data-p="race" aria-pressed="true">Close race</button>
@@ -279,19 +279,21 @@ pts.forEach(([x, y], i) => {
 document.getElementById("hexes").innerHTML = g;
 
 // ---- vote-share simulator (same rule as the server) ----
-const CAP = 0.25, CAP_MIN = 4;
+const START = 0.25, CEIL = 0.60, CAP_MIN = 4;
+const soft = (p) => p <= START ? p : START + (CEIL - START) * (1 - Math.exp(-(p - START) / (CEIL - START)));
 function shares(v) {
-  const ids = Object.keys(v); if (!ids.length) return {};
-  const cap = Math.max(ids.length >= CAP_MIN ? CAP : 1, 1 / ids.length);
-  const out = {}; let free = new Set(ids), left = 1;
+  const ids = Object.keys(v); if (!ids.length) return { out: {}, soft: new Set() };
+  const tot0 = ids.reduce((s, i) => s + v[i], 0);
+  if (ids.length < CAP_MIN) return { out: Object.fromEntries(ids.map((i) => [i, tot0 ? v[i] / tot0 : 1 / ids.length])), soft: new Set() };
+  const out = {}, softened = new Set(); let free = new Set(ids), left = 1;
   while (free.size) {
     const f = [...free], tot = f.reduce((s, i) => s + v[i], 0);
     const want = Object.fromEntries(f.map((i) => [i, left * (tot ? v[i] / tot : 1 / f.length)]));
-    const over = f.filter((i) => want[i] > cap + 1e-12);
+    const over = f.filter((i) => want[i] > START + 1e-12);
     if (!over.length) { Object.assign(out, want); break; }
-    over.forEach((i) => { out[i] = cap; left -= cap; free.delete(i); });
+    over.forEach((i) => { out[i] = soft(want[i]); softened.add(i); left -= out[i]; free.delete(i); });
   }
-  return { out, cap };
+  return { out, soft: softened };
 }
 const presets = {
   one: [["Story writer", 12]],
@@ -310,10 +312,10 @@ function render() {
 }
 function update() {
   const v = Object.fromEntries(models.map(([n, x], i) => [i, x]));
-  const { out, cap } = shares(v);
+  const { out, soft: softened } = shares(v);
   let capped = 0;
   models.forEach((m, i) => {
-    const s = out[i] || 0, isCap = models.length >= CAP_MIN && Math.abs(s - cap) < 1e-9 && cap < 1;
+    const s = out[i] || 0, isCap = softened.has(String(i));
     if (isCap) capped++;
     const b = document.getElementById("b" + i);
     b.style.width = (s * 100).toFixed(1) + "%"; b.className = isCap ? "cap" : "";
@@ -322,7 +324,7 @@ function update() {
   });
   note.textContent = models.length < CAP_MIN
     ? (models.length === 1 ? "With only one Commons model, it gets all the Commons computers." : "With fewer than 4 models there's no cap: shares follow votes exactly.")
-    : capped ? `${capped === 1 ? "One model hits" : capped + " models hit"} the 25% cap (shown in orange); the extra goes to the others by their votes.` : "No model is over 25%, so shares follow votes exactly.";
+    : capped ? `${capped === 1 ? "One model is" : capped + " models are"} past 25% (orange): more votes still add computers, but less and less, and never past 60%. What's freed goes to the others by their votes.` : "No model is over 25%, so shares follow votes exactly.";
 }
 sim.addEventListener("input", (e) => { const i = e.target.dataset.i; if (i == null) return; models[i][1] = +e.target.value; update(); });
 document.querySelectorAll("[data-p]").forEach((b) => b.addEventListener("click", () => {

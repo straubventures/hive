@@ -89,7 +89,7 @@
         <div><dt>Budget</dt><dd>${H.credits(j.cost)} cr</dd></div>
         <div><dt>Credits donated</dt><dd>${H.credits(j.donated || 0)}</dd></div>
       </dl>
-      ${j.kind === "commons" ? `<p class="note"><strong>${H.votes(j.votes)}</strong> from members. Hive Commons models are chosen by member vote, one vote per member whose computer has earned 60 credits by helping (and helped in the last 30 days, so wiping your browser doesn't give you extra votes), and leftover capacity is split by votes (no model gets more than a quarter once there are four or more).${j.share != null ? ` This one gets about <strong>${Math.round(j.share * 100)}%</strong> of Commons computers right now.` : ""} Vote from the <a href="/contribute.html">tab page</a> or the app.</p>` : ""}
+      ${j.kind === "commons" ? `<p class="note"><strong>${H.votes(j.votes)}</strong> from members. Hive Commons models are chosen by member vote, one vote per member whose computer has earned 60 credits by helping (and helped in the last 30 days, so wiping your browser doesn't give you extra votes), and leftover capacity is split by votes (with four or more, a model past a quarter keeps gaining more slowly and never reaches 60%).${j.share != null ? ` This one gets about <strong>${Math.round(j.share * 100)}%</strong> of Commons computers right now.` : ""} Vote from the <a href="/contribute.html">tab page</a> or the app.</p>` : ""}
       ${j.kind === "ops" ? '<p class="note">This is network operations work (verification, evaluating finished models, dataset screening). It may use up to 10% of capacity, only while such work exists.</p>' : ""}
       <div>${H.bar(j)}</div>
     </div>

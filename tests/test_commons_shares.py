@@ -3,7 +3,7 @@ import sys, time, types
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "core"), str(ROOT / "server")]
-from hive_core.recipes import commons_shares, COMMONS_MAX_SHARE
+from hive_core.recipes import commons_shares, soft_cap, COMMONS_SOFT_START, COMMONS_CEILING
 
 
 def test_single_model_gets_everything():
@@ -21,19 +21,31 @@ def test_no_votes_splits_evenly():
     assert all(abs(v - 0.2) < 1e-9 for v in s.values())
 
 
-def test_cap_with_many_models():
+def test_soft_cap_curve():
+    assert soft_cap(0.2) == 0.2
+    assert soft_cap(0.3) < 0.3 and soft_cap(0.3) > 0.29  # gentle just past the start
+    vals = [soft_cap(p / 100) for p in range(25, 101)]
+    assert all(b > a for a, b in zip(vals, vals[1:]))  # always rises with more votes
+    assert vals[-1] < COMMONS_CEILING  # but never reaches the ceiling
+
+
+def test_close_race_is_untouched():
     votes = {"big": 20} | {f"m{i}": (2 if i % 2 else 3) for i in range(29)}
     s = commons_shares(votes)
     assert abs(sum(s.values()) - 1) < 1e-9
-    assert s["big"] <= COMMONS_MAX_SHARE + 1e-9
-    assert s["big"] > 5 * s["m0"]  # still gets its fair, larger slice
+    assert abs(s["big"] - 20 / sum(votes.values())) < 1e-9  # 22%: under the soft start
 
 
-def test_cap_redistributes_by_votes():
-    s = commons_shares({"a": 100, "b": 4, "c": 2, "d": 1, "e": 1})
-    assert abs(s["a"] - COMMONS_MAX_SHARE) < 1e-9
-    assert abs(sum(s.values()) - 1) < 1e-9
-    assert s["b"] == COMMONS_MAX_SHARE and s["c"] > s["d"] == s["e"]
+def test_runaway_leader_grows_but_slower():
+    a = commons_shares({"a": 30, "b": 1, "c": 1, "d": 1})
+    b = commons_shares({"a": 300, "b": 1, "c": 1, "d": 1})
+    assert COMMONS_SOFT_START < a["a"] < b["a"] < COMMONS_CEILING
+    assert abs(sum(b.values()) - 1) < 1e-9 and min(b.values()) > 0.1  # others keep a real part
+
+
+def test_few_models_follow_votes_exactly():
+    s = commons_shares({"a": 9, "b": 1})
+    assert abs(s["a"] - 0.9) < 1e-9
 
 
 def test_pick_job_hands_out_computers_by_share():
