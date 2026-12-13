@@ -219,13 +219,15 @@ class Worker:
             self.proc = subprocess.Popen(cmd, env=env, cwd=d, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             ps = psutil.Process(self.proc.pid)
             cap = s["ram_gb"] * 2**30
+            held, held_since = 0.0, None  # seconds the trainer spent suspended (not this computer's speed)
             while self.proc.poll() is None:
                 time.sleep(1)
                 why = guard.blocked(config.settings())
                 if why and why != "stopped" and not self.paused:
-                    self.suspend(True); self.set("paused", why); self.log(f"paused: {why}")
+                    self.suspend(True); self.set("paused", why); self.log(f"paused: {why}"); held_since = time.time()
                 elif not why and self.paused:
                     self.suspend(False); self.set("training", task["title"]); self.log("resumed")
+                    held += time.time() - (held_since or time.time()); held_since = None
                 if why == "stopped" or self.stop_flag.is_set():
                     self.kill(); raise RuntimeError("stopped by you")
                 if time.time() > task["expires"] - 30:
@@ -246,6 +248,11 @@ class Worker:
                 out = out.strip().splitlines()[-1][-300:] if out.strip() else ""
                 raise RuntimeError(f"trainer exited with code {self.proc.returncode}: {out}")
             res = json.loads((d / "result.json").read_text())
+            if held_since:
+                held += time.time() - held_since
+            if held > 0 and isinstance(res.get("seconds"), (int, float)):  # train_job's clock ran while it was stopped
+                res["paused_s"] = round(held, 1)
+                res["seconds"] = round(max(0.1, res["seconds"] - held), 1)
             delta = (d / "delta.safetensors").read_bytes()
             if ef_keep and (d / "ef_out.safetensors").exists():
                 ef_keep.parent.mkdir(parents=True, exist_ok=True)

@@ -231,6 +231,39 @@ def test_rollout_handover_has_one_writer_at_a_time_and_loses_no_accepted_work(fa
     assert any(t == "old" for t, _ in rounds[1:]) and any(t == "new" for t, _ in rounds)
 
 
+def test_standby_copy_answers_no_piece_from_its_stale_view(fast, tmp_path):
+    """The flake behind this test file's rollout test was real: a copy in standby (memory loaded at
+    startup) answered submits for pieces the old copy leased after that with "round finished" (no
+    write, so no 503), the member dropped good work and its lease blocked the round for 20 min."""
+    backend, blobs, log = Batched(), LocalBlobs(tmp_path / "blobs"), []
+    s_old, co_old = _copy("old", backend, blobs, log)
+    s_old.claim_leader("old"); s_old.watch_leader()
+    job = _setup_job(s_old, co_old, blobs, upr=2)
+    raw = _zero_delta(co_old, job)
+    for i in range(2):  # round 0 merges; the new copy will still think it is round 0
+        t = co_old.lease(s_old.get("jobs", "hand"), f"m{i}")
+        assert co_old.submit(t["task_id"], f"m{i}", raw, {})[0]
+    assert s_old.flush(5)
+    s_new, co_new = _copy("new", backend, blobs, log)
+    s_new.on_reloaded = co_new.state.clear
+    t = co_old.lease(s_old.get("jobs", "hand"), "late")  # leased by the old copy after the new one loaded
+    assert t["round"] == 1 and s_old.flush(5)
+    assert s_new.claim_leader("new")
+    with pytest.raises(Replaced):  # not SKIP_ROUND from its stale round 0
+        co_new.submit(t["task_id"], "late", raw, {})
+    with pytest.raises(Replaced):
+        co_new.lease(s_new.get("jobs", "hand"), "other")
+    s_new.watch_leader()
+    deadline = time.time() + 5
+    while s_new.standby and time.time() < deadline:
+        time.sleep(0.02)
+    assert not s_new.standby and s_old.readonly
+    with pytest.raises(Replaced):  # the replaced copy doesn't answer from its view either
+        co_old.submit(t["task_id"], "late", raw, {})
+    ok, why, _ = co_new.submit(t["task_id"], "late", raw, {})
+    assert ok, why
+
+
 def test_new_copy_writes_nothing_until_the_old_one_has_stopped(fast):
     b = Batched()
     old = Store(b); old.claim_leader("old"); old.put("jobs", "j", {"v": 1}); old.flush(2)

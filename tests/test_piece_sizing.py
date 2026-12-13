@@ -144,6 +144,26 @@ def test_sized_piece_end_to_end_pays_by_steps_and_learns_the_speed():
     assert j["unit_norms"] and "norms" not in j
 
 
+def test_time_held_paused_is_not_counted_as_slowness():
+    """Local smoke test: a tab left in the background (paused) for 3 of its 5 minutes was measured
+    7x too slow and its next piece came out a quarter of the right size. Clients now report the
+    paused time (paused_s) and leave it out of "seconds"; the server leaves it out of the wall time."""
+    ident, pub = member()
+    post(ident, "/api/worker/hello", {"offer": {"cores": 2, "ram_gb": 4, "client": "tab"}})
+    rec = _running_job("sized-paused")["recipe"]
+    now = time.time()
+    lease = {"issued": now - 300}
+    main.coord.note_speed(pub, rec, 100, lease, {"seconds": 100, "paused_s": 190}, now=now)
+    sp = main.store.get("workers", pub)["speed"]
+    assert abs(sp["flops_s"] - 100 * recipes.step_flops(rec) / 100) <= 0.001 * sp["flops_s"]
+    assert 9 < sp["overhead_s"] < 11  # 300 - 190 paused - 100 training
+    ident2, pub2 = member()  # a bogus paused_s can't turn training time into nothing
+    post(ident2, "/api/worker/hello", {"offer": {"cores": 2, "ram_gb": 4}})
+    main.coord.note_speed(pub2, rec, 100, lease, {"seconds": 100, "paused_s": 1e9}, now=now)
+    sp2 = main.store.get("workers", pub2)["speed"]
+    assert sp2["overhead_s"] == 0 and abs(sp2["flops_s"] - sp["flops_s"]) <= 0.001 * sp["flops_s"]
+
+
 def test_measured_speed_sizes_the_next_piece_and_its_deadline():
     j = _running_job("sized-next")
     ident, pub = member()

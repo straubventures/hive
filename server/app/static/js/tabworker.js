@@ -279,9 +279,9 @@ async function train({ task, weights, shard, micro }) {
   const rand = rng(task.seed);
   const n = task.steps || tr.local_steps, losses = []; // sized to this device by the server
   const t0 = performance.now();
-  let busy = 0, winStart = performance.now(), winBusy = 0;
+  let busy = 0, winStart = performance.now(), winBusy = 0, held = 0; // held: ms paused (tab in the background etc.)
   for (let step = 0; step < n; step++) {
-    while (paused && !stopped) await sleep(300);
+    if (paused && !stopped) { const p0 = performance.now(); while (paused && !stopped) await sleep(300); held += performance.now() - p0; }
     if (stopped) { cleanup(); throw new Error('stopped'); }
     const s0 = performance.now();
     const lr = tr.lr * Math.min(1, (step + 1) / Math.max(1, Math.floor(n / 10)));
@@ -317,7 +317,7 @@ async function train({ task, weights, shard, micro }) {
     upload = enc.bytes;
   } else upload = stSaveF16(delta);
   return { delta: upload, result: { loss_start: avg(losses.slice(0, kk)), loss_end: avg(losses.slice(-kk)), steps: n,
-    seconds: Math.round((performance.now() - t0) / 100) / 10, device: 'browser-' + backend } };
+    seconds: Math.round((performance.now() - t0 - held) / 100) / 10, paused_s: Math.round(held / 100) / 10, device: 'browser-' + backend } };
   function cleanup() { vars.forEach(v => v.dispose()); opt.dispose(); }
 }
 

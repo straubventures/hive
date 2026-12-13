@@ -420,6 +420,12 @@ class Coordinator:
             train = float((meta or {}).get("seconds") or 0)
         except (TypeError, ValueError):
             train = 0.0
+        try:  # time the client held the piece paused (tab in the background, app paused while in use): not this device's speed
+            paused = float((meta or {}).get("paused_s") or 0)
+        except (TypeError, ValueError):
+            paused = 0.0
+        if paused == paused and 0 < paused:  # not NaN
+            wall = max(0.1, wall - min(paused, max(0.0, wall - max(train, 0.0))))
         train = wall if not 0 < train <= wall else max(train, 0.05 * wall)
         w = self.s.get("workers", pub)
         if not w:
@@ -437,6 +443,7 @@ class Coordinator:
         """Hand out one piece of `job`, or None if it can't take one any more (its round filled
         up or it stopped since `pick_job` looked; the caller picks again). `sized`: the client
         honours the piece's "steps" (size_piece); `w`: the worker record (read if not given)."""
+        self._must_lead()  # standby / replaced: its memory may be stale, so "round full" could be wrong (503, retry)
         with self.job_lock(job["id"]):
             st = self.st(job["id"])
             if job.get("status") != "running" or self.done_or_checking(st) + self.live_leases(st, job, time.time()) >= self.round_cap(job):
@@ -476,7 +483,12 @@ class Coordinator:
         the result; decoding, the checks and the two held-out evaluations run outside it, so
         leases and other submissions don't queue behind them (tools/loadtest.py). If the round
         closes while an update is being checked, it gets the same "round already closed (no
-        penalty)" answer as one that arrived after the merge."""
+        penalty)" answer as one that arrived after the merge.
+
+        Only the copy that writes answers at all: a copy in standby (or replaced) has a stale view of
+        leases and rounds and would tell members "round finished" for work the leader is waiting
+        for, leaving its lease to block the round until it expires (store.Replaced: 503, retry)."""
+        self._must_lead()
         with self.check_slots:  # also bounds how many decoded uploads are in memory at once
             verdict = self._claim_and_check(tid, pub, raw, meta)
         if not isinstance(verdict, dict):
