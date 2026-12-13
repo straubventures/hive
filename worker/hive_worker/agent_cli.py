@@ -169,7 +169,7 @@ def _record(c) -> dict:
 
 def projects(args):
     c = _client()
-    jobs = [j for j in c.get("/api/jobs") if j.get("kind") != "ops" and j["status"] in ("running", "review", "paused", "done")]
+    jobs = [j for j in c.get("/api/jobs") if j.get("kind") != "ops" and j["status"] in ("checking", "running", "review", "paused", "done")]
     out = [{k: j.get(k) for k in ["id", "title", "status", "votes", "credits_left", "share", "params", "val_loss"]}
            | {"page": f"{config.SERVER}/model.html?id={j['id']}",
               "download": f"{config.SERVER}/api/jobs/{j['id']}/package.zip" if j.get("round") else None} for j in jobs]
@@ -224,10 +224,14 @@ def propose(args):
         plan["ok"] = have >= est["cost"]
         if have < est["cost"]:
             plan["note"] = f"needs {est['cost']} credits; this member has {have}. Earn more by helping, or ask others to donate after it's approved."
-        return _out(plan, "--json" in args, "\n".join(f"{k}: {v}" for k, v in plan.items()))
+        _out(plan, "--json" in args, "\n".join(f"{k}: {v}" for k, v in plan.items()))
+        if not plan["ok"]:
+            sys.exit(1)
+        return
     r = c.post("/api/propose/model", {"title": title, "purpose": purpose, "recipe": recipe})
     out = {**plan, "ok": True, "id": r["id"], "status": r["status"], "page": f"{config.SERVER}/model.html?id={r['id']}"}
-    _out(out, "--json" in args, f"Sent for review: {title} ({r['id']}). {est['cost']} credits reserved; refunded if it's not approved. Page: {out['page']}")
+    _out(out, "--json" in args, f"Proposed: {title} ({r['id']}). It's being checked automatically and will start on its own if the checks pass "
+         f"(otherwise a person looks at it). {est['cost']} credits reserved; refunded if it doesn't go ahead. Check on it: hive projects. Page: {out['page']}")
 
 
 def suggest_dataset(args):

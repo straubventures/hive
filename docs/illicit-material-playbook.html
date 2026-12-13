@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hive illicit material playbook</title>
+<meta name="claude:search" content="A one-page playbook for a volunteer AI training network on handling suspected child sexual abuse material and other illegal content: what to do in the first minutes, how to report to NCMEC's CyberTipline, and how the system is built so the material never reaches the owner's own devices. Reads like an emergency procedure card followed by a checklist.">
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@600;700&family=Inter:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#16191c);--panel:light-dark(#d5dbe0,#22272b);--ink:light-dark(#111,#eef1f3);--mute:light-dark(#4a535a,#a9b2b9);--red:#e8251a;--line:light-dark(#c3cad0,#343b41)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Inter Tight",Inter,sans-serif;line-height:1.1;margin:0 0 .4em}
+h1{font-size:clamp(32px,6vw,48px)}h2{font-size:24px;margin-top:1.6em}h3{font-size:18px;margin-top:1.2em}
+a{color:inherit}
+.wrap{max-width:1000px;margin:0 auto;padding:24px 16px 64px}
+.alarm{background:var(--red);color:#fff;padding:28px 0}
+.alarm .wrap{padding-block:0}
+.alarm p{max-width:62ch;font-size:17px;margin:.4em 0 0}
+.steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:2px;background:var(--line);margin:24px 0 0;border:2px solid var(--line)}
+.steps div{background:var(--panel);padding:16px}
+.steps b{display:block;font-family:"Inter Tight";font-size:20px;margin-bottom:4px}
+.never{border-left:6px solid var(--red);padding:4px 0 4px 16px;margin:18px 0}
+.never li{margin:4px 0}
+.call{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:12px;margin-top:12px}
+.call div{border:2px solid var(--ink);padding:14px}
+.call strong{font-size:20px;display:block}
+table{border-collapse:collapse;width:100%;margin-top:8px}
+td,th{border-bottom:1px solid var(--line);padding:10px 8px;text-align:left;vertical-align:top}
+th{font-size:14px;color:var(--mute)}
+.ok{font-weight:600}.todo{color:var(--red);font-weight:600}
+.small{color:var(--mute);font-size:14px}
+nav{display:flex;gap:16px;flex-wrap:wrap;margin:8px 0 0;font-size:15px}
+pre,.scroll{overflow-x:auto}
+@media(max-width:600px){table{font-size:14px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:7em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:6.5em;margin-inline-start:-7em;color:var(--mute)}.stack td:empty{display:none}}
+</style><script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script></head><body>
+
+<div class="alarm"><div class="wrap">
+<h1>If Hive flags suspected child abuse material</h1>
+<p>Don't look, don't download, don't forward. Report it to NCMEC's CyberTipline from the hash and details on the admin page, then mark it reported. Owning this material is a crime in itself, even if you only opened it to check, so Hive is built to keep it off your computer and phone.</p>
+</div></div>
+
+<div class="wrap">
+<nav class="scroll"><a href="#first">First 10 minutes</a><a href="#law">The law in short</a><a href="#device">Keeping it off your devices</a><a href="#hive">What Hive does now</a><a href="#todo">Still to do</a></nav>
+
+<h2 id="first">The first 10 minutes</h2>
+<div class="steps">
+<div><b>1. Stop</b>You get a text: "a safety incident needs your attention". Open only the Hive approval link. It shows a hash, rule counts and a time, never the content.</div>
+<div><b>2. Report</b>Fill in a CyberTipline report with what the page shows: time, hash, which check fired, and what the uploader is known by (anonymous fingerprint and IP if logged).</div>
+<div><b>3. Mark reported</b>Press Mark reported on the incident page and enter your authenticator code. Write down the CyberTipline report number.</div>
+<div><b>4. Leave it alone</b>Don't try to confirm it, find the source or contact the uploader. If NCMEC or police ask for more, answer through a lawyer.</div>
+</div>
+
+<div class="never"><h3>Never</h3><ul>
+<li>Open, download, preview or screenshot suspected material, even to "make sure".</li>
+<li>Email or message it to anyone, including police, a lawyer or another admin. Moving it is distribution.</li>
+<li>Open a member's suggested dataset link before Hive's automatic checks have passed it.</li>
+<li>Quietly delete the evidence and move on. A provider that knows about it must report it.</li>
+</ul></div>
+
+<h3>If you did see something by accident</h3>
+<p>Close it. Don't save, copy or share it. Note the time and the address it came from. Report it to the CyberTipline in your own words, then tell a lawyer which device it was on before you clean anything up. US law has a narrow defence for someone who promptly reports or destroys a small amount they didn't seek out. Treat that as a safety net only, never a plan.</p>
+
+<div class="call">
+<div><span class="small">Report online</span><strong>report.cybertip.org</strong><a href="https://report.cybertip.org/">Open the CyberTipline</a></div>
+<div><span class="small">NCMEC hotline (US)</span><strong>1-800-843-5678</strong>1-800-THE-LOST, 24 hours</div>
+<div><span class="small">Outside the US</span><strong>INHOPE hotlines</strong><a href="https://www.inhope.org/EN/articles/report">Find your country's hotline</a> (UK: IWF)</div>
+</div>
+
+<h2 id="law">The law in short (US)</h2>
+<p class="small">This is a general summary, not legal advice. Before Hive grows, pay a lawyer who knows online platforms for an hour on this page.</p>
+<table class="stack"><thead><tr><th>Rule</th><th>What it means for Hive</th></tr></thead><tbody>
+<tr><td>18 U.S.C. § 2258A</td><td>An online service that learns of apparent CSAM on its systems must report it to NCMEC's CyberTipline as soon as reasonably possible. Hive's shard upload and dataset fetching make it such a service.</td></tr>
+<tr><td>No duty to search</td><td>The same law says providers don't have to monitor or scan. Hive scans anyway, because volunteers' computers would otherwise receive the data.</td></tr>
+<tr><td>Keep for 1 year</td><td>Once reported, the provider must preserve what it reported for a year (the 2024 REPORT Act raised this from 90 days), locked away and seen by as few people as possible.</td></tr>
+<tr><td>§ 2258B</td><td>Gives providers limited protection from lawsuits for reporting and preserving in good faith. It doesn't protect someone who keeps copies for any other reason.</td></tr>
+<tr><td>§§ 2252, 2252A</td><td>Owning, receiving or distributing the material is a federal crime. Looking at it to check is no defence.</td></tr>
+<tr><td>REPORT Act 2024</td><td>Child sex trafficking and enticement of a minor are now reportable too. Apply the same steps to project purposes or dataset text that read like grooming.</td></tr>
+</tbody></table>
+
+<h2 id="device">Keeping it off your devices</h2>
+<p>The goal: suspected material is only ever handled by machines in the cloud, never on your laptop or phone, and never on volunteers' computers.</p>
+<table class="stack"><thead><tr><th>Where it could come from</th><th>How Hive stops it</th></tr></thead><tbody>
+<tr><td>Members</td><td>Members can't upload files. They can only suggest a link, and the server checks what's behind it before any admin sees it.</td></tr>
+<tr><td>Your own uploads</td><td>Every text byte goes through abuse-term rules, and every image through Cloud Vision SafeSearch, before it is stored. A hit returns 451 and isn't stored.</td></tr>
+<tr><td>Review pages</td><td>They show only excerpts and thumbnails that already passed the checks. Incident pages never show content. Suggested links appear as plain text until checked.</td></tr>
+<tr><td>Text alerts</td><td>Texts carry no content and no member links, just a signed Hive link that expires after 7 days. Approving anything needs your authenticator code.</td></tr>
+<tr><td>Volunteers</td><td>Workers only receive shards from approved datasets, and a dataset can't get new shards after approval. Tasks never bring code.</td></tr>
+<tr><td>Downloads</td><td>Finished model packages hold weights only, no training data.</td></tr>
+</tbody></table>
+
+<h2 id="hive">What Hive does now</h2>
+<table class="stack"><thead><tr><th>Piece</th><th>Status</th></tr></thead><tbody>
+<tr><td>Abuse-term rules on every text byte</td><td class="ok">Live</td></tr>
+<tr><td>Google moderation on text samples</td><td class="ok">Live</td></tr>
+<tr><td>SafeSearch on every image</td><td class="ok">Live</td></tr>
+<tr><td>Refuse and log suspected CSAM (hash, rules, count)</td><td class="ok">Live: owner admin page, CyberTipline link, Mark reported / Dismiss</td></tr>
+<tr><td>Text alert to you, with a signed incident link</td><td class="ok">Built; turns on once Twilio details are set</td></tr>
+</tbody></table>
+
+<h2 id="todo">Still to do (in this order)</h2>
+<table class="stack"><thead><tr><th>Step</th><th>Why</th></tr></thead><tbody>
+<tr><td class="todo">1. Talk to a lawyer</td><td>Confirm Hive's reporting and preservation duties, and whether to register as an ESP with NCMEC.</td></tr>
+<tr><td class="todo">2. Quarantine instead of discard</td><td>Today a flagged upload isn't stored at all, so nothing can be preserved for the year. Better: an encrypted, locked Cloud Storage bucket that only a service account can write to, that you can't download from, and that deletes after 1 year. Decide with the lawyer.</td></tr>
+<tr><td class="todo">3. Register with NCMEC as an ESP</td><td>Gives Hive a reporting API, so the server can file reports with the file attached and the file never touches a person.</td></tr>
+<tr><td class="todo">4. Known-image hash matching</td><td>Apply for Microsoft PhotoDNA, Google CSAI Match or Thorn Safer. SafeSearch catches nudity, but hash lists catch known abuse images, including ones that look harmless at a glance. The hook (safety.hash_match) is already in the code.</td></tr>
+<tr><td class="todo">5. Publish a short policy</td><td>A line in the rules and safety pages: zero tolerance, reported to NCMEC, accounts removed.</td></tr>
+</tbody></table>
+<p class="small">Written 12 Dec 2026 for the Hive owner. US law summarised in general terms; check with counsel.</p>
+</div>
+</body></html>

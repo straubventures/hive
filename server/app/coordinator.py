@@ -5,7 +5,7 @@ Each round: workers fetch the current weights plus one data shard, train for
 against a held-out batch, pays credits for accepted work, keeps a running sum,
 and when enough updates arrive applies the averaged change with Nesterov
 momentum to produce the next round's weights."""
-import math, secrets, threading, time
+import logging, math, re, secrets, threading, time
 import torch
 from hive_core import models, recipes, weights, data
 from hive_core.signing import sha256
@@ -13,6 +13,7 @@ from hive_core.signing import sha256
 LEASE_S = 20 * 60
 ROUND_TIMEOUT_S = 25 * 60
 VAL_BATCH = 16
+log = logging.getLogger("hive.coordinator")
 
 
 class JobState:
@@ -74,6 +75,8 @@ class Coordinator:
         st = self.st(job["id"])
         if st.val_batch is None:
             ds = self.dataset(job)
+            if not ds or not ds.get("val_shard"):
+                raise ValueError("the dataset has no test data yet")
             shard = data.open_shard(ds["kind"], self.blob(ds["val_shard"]["blob"]), job["recipe"])
             st.val_batch = shard.batch(VAL_BATCH, torch.Generator().manual_seed(1234), "cpu")
         return st.val_batch
@@ -88,12 +91,13 @@ class Coordinator:
         torch.manual_seed(int(sha256(job["id"].encode())[:8], 16))
         m = models.build(job["recipe"]["arch"], job["recipe"]["config"])
         raw = weights.dump(m)
+        m.eval()
+        vl = self.val_loss(m, job)  # first, so a dataset without test data fails before anything changes
         name = f"jobs/{job['id']}/r0.safetensors"
         self.b.put(name, raw)
         job.update(status="running", round=0, weights_blob=name, weights_sha=sha256(raw), started=int(time.time()),
                    momentum_blob=None, cursor=0, history=[], samples=[])
-        m.eval()
-        job["history"].append({"round": 0, "val_loss": round(self.val_loss(m, job), 4), "updates": 0, "t": int(time.time())})
+        job["history"].append({"round": 0, "val_loss": round(vl, 4), "updates": 0, "t": int(time.time())})
         self.s.put("jobs", job["id"], job)
 
     def pick_job(self, ram_mb, exclude=(), archs=None):
@@ -259,6 +263,18 @@ class Coordinator:
         elif timed_out:
             st.started = time.time()
 
+    KEEP_ROUNDS = 2  # the current round, plus the previous one that in-flight pieces were trained from
+
+    def prune_rounds(self, job_id, latest):
+        """Delete jobs/<id>/r<N>.safetensors older than the latest KEEP_ROUNDS rounds."""
+        try:
+            for name in self.b.list(f"jobs/{job_id}"):
+                m = re.fullmatch(r"jobs/.+/r(\d+)\.safetensors", name)
+                if m and int(m.group(1)) <= latest - self.KEEP_ROUNDS:
+                    self.b.delete(name)
+        except Exception as e:  # never let cleanup break a merge
+            log.warning("pruning old rounds of %s failed: %s", job_id, e)
+
     @torch.no_grad()
     def merge(self, job):
         st = self.st(job["id"])
@@ -282,6 +298,7 @@ class Coordinator:
         self.b.put(name, raw)
         self.b.put(f"jobs/{job['id']}/momentum.safetensors", weights.dump(new_mom))
         job.update(round=r, weights_blob=name, weights_sha=sha256(raw), momentum_blob=f"jobs/{job['id']}/momentum.safetensors")
+        self.prune_rounds(job["id"], r)
         vl = self.val_loss(model, job)
         job["history"].append({"round": r, "val_loss": round(vl, 4), "updates": st.count, "t": int(time.time())})
         if job["recipe"]["arch"] == "tiny-gpt" and (r % 5 == 0 or r == t["rounds"]):

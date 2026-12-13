@@ -2,12 +2,12 @@
 training coordinator. Request logging is disabled; no IPs are read or stored."""
 import asyncio, io, json, os, re, secrets, time
 from pathlib import Path
-from fastapi import FastAPI, Request, HTTPException, Header
+from fastapi import FastAPI, Request, HTTPException, Header, BackgroundTasks
 from fastapi.responses import Response, FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from hive_core import recipes, signing
 from hive_core.signing import sha256, fingerprint
-from . import screen, mfa
+from . import screen, mfa, safety, notify
 from .store import from_env
 from .coordinator import Coordinator
 from .events import Outbox
@@ -170,12 +170,15 @@ def admin_id(auth: str | None):
 
 
 def passed_screening(kind, item) -> bool:
-    """Admins (other than the owner) may only decide on items the automated checks passed cleanly."""
+    """Admins (other than the owner) may only decide on items the automated checks passed cleanly.
+    A project check that merely couldn't run (moderation offline, too big to test) doesn't count against it."""
     if not item or item.get("status") != "review":
         return False
     scr = item.get("screen")
     if kind == "dataset":
         return bool(scr) and all(x.get("ok") for x in scr)
+    if kind == "job" and not all(c.get("ok") or c.get("unavailable") for c in item.get("checks") or []):
+        return False
     return isinstance(scr, dict) and not scr.get("blocked") and not scr.get("warnings")
 
 
@@ -308,7 +311,7 @@ def remove_admin(aid: str, authorization: str | None = Header(None)):
 
 def pub_job(j, full=False):
     keys = ["id", "title", "purpose", "status", "kind", "round", "recipe", "created", "started", "finished",
-            "accepted", "compute_flops", "proposer", "review", "escrow", "cost", "donated", "votes"]
+            "accepted", "compute_flops", "proposer", "review", "escrow", "cost", "donated", "votes", "checks"]
     out = {k: j.get(k) for k in keys}
     if j.get("kind") != "ops":
         out["votes"] = coord.active_votes(j)
@@ -450,7 +453,7 @@ async def estimate(req: Request):
 @app.get("/api/jobs")
 def jobs():
     js = [pub_job(j) for j in store.all("jobs") if j["status"] not in ("rejected",)]
-    order = {"running": 0, "review": 1, "paused": 2, "done": 3, "flagged": 4}
+    order = {"running": 0, "checking": 1, "review": 1, "paused": 2, "done": 3, "flagged": 4}
     return sorted(js, key=lambda j: (order.get(j["status"], 9), -(j.get("created") or 0)))
 
 
@@ -714,7 +717,7 @@ def clean(s, n):
 
 
 @app.post("/api/propose/model")
-async def propose_model(req: Request):
+async def propose_model(req: Request, bg: BackgroundTasks):
     pub, body = await signed(req)
     o = json.loads(body)
     ikey, cached = idem_get(pub, "/api/propose/model", o)
@@ -747,8 +750,52 @@ async def propose_model(req: Request):
     job = {"id": jid, "title": title, "purpose": purpose, "recipe": r, "status": "review", "kind": "member",
            "proposer": fingerprint(pub), "proposer_pub": pub, "cost": cost, "escrow": cost, "created": now(), "bonus_used": bonus_used,
            "screen": scr, "round": 0, "history": []}
+    job["status"] = "checking"  # nobody can approve, reject or pause it until the checks finish
     store.put("jobs", jid, job)
-    return idem_put(ikey, pub_job(job))
+    out = idem_put(ikey, pub_job(job))  # a retry now returns this job instead of charging again
+    bg.add_task(run_checks, jid)
+    return out
+
+
+_checks_lock = asyncio.Lock()
+
+
+async def run_checks(jid):
+    """Automated checks for a proposal, then start, send to a person, or reject + refund.
+    Runs after the response; one at a time. Acts only if the job is still `checking`."""
+    async with _checks_lock:
+        job = store.get("jobs", jid)
+        if not job or job.get("status") != "checking":
+            return
+        try:
+            d = store.get("datasets", job["recipe"]["dataset"])
+            res = await asyncio.to_thread(safety.check_project, dict(job), job.get("screen") or {}, d, coord.blob)
+        except Exception as e:
+            res = {"decision": "review", "checks": [{"name": "checks", "ok": False, "unavailable": True,
+                                                     "detail": f"the checks couldn't finish ({e.__class__.__name__}); a person looks at it"}]}
+        job = store.get("jobs", jid)
+        if not job or job.get("status") != "checking":
+            return
+        job["checks"] = res["checks"]
+        rv = lambda dec, note: {"decision": dec, "notes": note, "at": now(), "by": "Automated checks"}
+        if res["decision"] == "start":
+            try:
+                job["review"] = rv("approve", "every automated check passed")
+                await asyncio.to_thread(coord.start_job, job)
+                return
+            except Exception as e:
+                job.pop("review", None)
+                job["checks"].append({"name": "start", "ok": False, "unavailable": True, "detail": f"couldn't start ({e.__class__.__name__}); a person looks at it"})
+                job["status"] = "review"
+        elif res["decision"] == "reject":
+            job["review"] = rv("reject", "; ".join(c["detail"] for c in res["checks"] if not c["ok"]))
+            job["status"] = "rejected"
+            refund_job(job)
+        else:
+            job["status"] = "review"  # a check couldn't run or raised a warning: a person looks at it
+        store.put("jobs", jid, job)
+        if job["status"] == "review":
+            notify.job_review(job)
 
 
 @app.post("/api/propose/dataset")
@@ -774,6 +821,8 @@ async def propose_dataset(req: Request):
     rec.update(id=rid, status="blocked" if scr["blocked"] else "review", screen=scr, created=now(),
                proposer=fingerprint(pub))
     store.put("requests", rid, rec)
+    if rec["status"] == "review":
+        notify.request_review(rec)
     return idem_put(ikey, rec)
 
 
@@ -905,6 +954,7 @@ def queue(authorization: str | None = Header(None)):
             "requests": [r for r in store.all("requests") if r["status"] == "review" and ok("request", r)],
             "datasets": [pub_dataset(d) for d in store.all("datasets") if d["status"] in ("review", "notice") and ok("dataset", d)],
             "flags": [f for f in store.all("flags") if f["status"] == "open"] if owner else [],
+            "incidents": [i for i in store.all("incidents") if i.get("status") == "open"] if owner else [],
             "owner": owner}
 
 
@@ -970,7 +1020,11 @@ coord.on_work = count_work
 @app.post("/api/admin/review")
 async def review(req: Request, authorization: str | None = Header(None)):
     who = admin(authorization)
-    o = await req.json()
+    return await apply_review(who, await req.json())
+
+
+async def apply_review(who: str, o: dict):
+    """The one place review decisions are applied (admin page and the owner's /approve links)."""
     kind, id_, decision, notes = o.get("kind"), o.get("id"), o.get("decision"), clean(o.get("notes"), 600)
     if who != "owner":
         item = store.get({"job": "jobs", "dataset": "datasets", "request": "requests"}.get(kind, "none"), id_) if kind in ("job", "dataset", "request") else None
@@ -981,9 +1035,18 @@ async def review(req: Request, authorization: str | None = Header(None)):
         j = store.get("jobs", id_)
         if not j:
             raise HTTPException(404)
+        if j.get("status") == "checking":
+            raise HTTPException(409, "the automated checks are still running on this project")
+        if decision == "approve":
+            d = store.get("datasets", j["recipe"]["dataset"])
+            if not d or d.get("status") != "approved" or not d.get("val_shard"):
+                raise HTTPException(409, "can't start: the project's dataset isn't approved or has no test data yet")
         j["review"] = rv
         if decision == "approve":
-            await asyncio.to_thread(coord.start_job, j)
+            try:
+                await asyncio.to_thread(coord.start_job, j)
+            except ValueError as e:
+                raise HTTPException(409, f"can't start: {e}")
         elif decision == "pause":
             j["status"] = "paused"; store.put("jobs", id_, j)
         elif decision == "resume":
@@ -1003,6 +1066,8 @@ async def review(req: Request, authorization: str | None = Header(None)):
             days = 7.0
         if who != "owner":
             days = max(days, 7.0)
+        if decision == "approve" and (not d.get("shards") or not d.get("val_shard")):
+            raise HTTPException(409, "can't approve: this dataset has no data or no held-out test data yet; upload some first")
         d["review"] = rv
         d["status"] = ("approved" if days <= 0 else "notice") if decision == "approve" else "rejected"
         d["notice_until"] = now() + int(days * 86400) if decision == "approve" and days > 0 else None
@@ -1013,6 +1078,15 @@ async def review(req: Request, authorization: str | None = Header(None)):
         r["review"], r["status"] = rv, ("accepted" if decision == "approve" else "rejected")
         store.put("requests", id_, r)
         return r
+    if kind == "incident":
+        if who != "owner":
+            raise HTTPException(403, "owner only")
+        i = store.get("incidents", id_)
+        if not i:
+            raise HTTPException(404)
+        i["status"], i["review"] = ("dismissed" if decision == "dismiss" else "reported"), rv
+        store.put("incidents", id_, i)
+        return i
     if kind == "flag":
         f = store.get("flags", id_)
         f["status"] = "resolved"; f["review"] = rv
@@ -1062,13 +1136,31 @@ async def admin_shard(did: str, req: Request, val: int = 0, authorization: str |
             assert set(t) == {"x", "y"} and x.dtype.name == "uint8" and x.ndim == 4 and y.ndim == 1 and len(x) == len(y)
         except Exception:
             raise HTTPException(400, "image shards must be safetensors with x (uint8, N×C×H×W) and y (labels) only")
-    scr = screen.screen_shard(raw) if d["kind"] == "text" else {"ok": True}
-    if not scr["ok"]:
-        raise HTTPException(400, f"shard failed screening: {scr}")
     h = sha256(raw)
+    if d["kind"] == "text":
+        rules = await asyncio.to_thread(safety.scan_text_rules, raw)  # before anything else, so abuse material always becomes an incident
+        scr = rules if rules["hard_block"] else (await asyncio.to_thread(screen.screen_shard, raw))
+        if not rules["hard_block"] and scr["ok"]:
+            scr = scr | await asyncio.to_thread(safety.scan_text_shard, raw)
+    else:
+        scr = await asyncio.to_thread(safety.scan_image_shard, x)
+    if scr.get("hard_block"):  # suspected child-abuse material: never stored; the owner must report it
+        old = store.get("incidents", h[:24])
+        if old:
+            old["attempts"] = old.get("attempts", 1) + 1; old["last_at"] = now()
+            store.put("incidents", h[:24], old)
+        else:
+            store.put("incidents", h[:24], {"dataset": did, "sha256": h, "size": len(raw), "at": now(), "attempts": 1,
+                                            "rules": scr.get("rules", []), "scan": {k: v for k, v in scr.items() if k != "moderation"},
+                                            "status": "open"})
+            notify.incident(h[:24])
+        raise HTTPException(451, "shard blocked: suspected child-abuse material. Nothing was stored; the owner has been alerted.")
+    if not scr["ok"] and not scr.get("moderation_error"):
+        raise HTTPException(400, f"shard failed screening: {scr}")
+    # moderation offline: stored with the error recorded, so only the owner can approve the dataset
     name = f"datasets/{did}/{h[:24]}.bin"
     blobs.put(name, raw)
-    rec = {"sha256": h, "size": len(raw), "blob": name}
+    rec = {"sha256": h, "size": len(raw), "blob": name, "scan_ok": bool(scr.get("ok"))}  # only passed pieces are previewed in texts' links
     if val:
         d["val_shard"] = rec
     elif h not in {s["sha256"] for s in d["shards"]}:
@@ -1077,6 +1169,7 @@ async def admin_shard(did: str, req: Request, val: int = 0, authorization: str |
     d.setdefault("screen", []).append(scr)
     d["screen"] = d["screen"][-3:]
     store.put("datasets", did, d)
+    notify.dataset_review(d)
     return {"sha256": h, "shards": len(d["shards"])}
 
 
@@ -1122,6 +1215,13 @@ def still_leader() -> bool:
 @app.on_event("startup")
 async def _bg():
     claim_leader()
+
+    async def resume_checks():  # proposals whose checks a restart interrupted
+        await asyncio.sleep(5)
+        for j in store.all("jobs"):
+            if j.get("status") == "checking":
+                await run_checks(j["id"])
+    asyncio.create_task(resume_checks())
     try:
         await outbox.start()
     except Exception as e:
@@ -1248,6 +1348,198 @@ def install_ps1(req: Request):
     return _installer(req, "install.ps1")
 
 
+# ---------------- discovery: search engines and AI agents ----------------
+import html as _html
+from urllib.parse import quote as _quote
+from fastapi.responses import HTMLResponse
+from fastapi.routing import APIRoute
+
+SITE_URL = "https://thehivenet.web.app"  # the one public home; copies on *.run.app ask not to be indexed
+SITE_PAGES = ["/", "/contribute.html", "/download.html", "/models.html", "/learn.html", "/faq.html", "/datasets.html",
+              "/credits.html", "/safety.html", "/privacy.html", "/rules.html", "/ledger.html"]
+LISTED = ("running", "paused", "done")  # reviewed models; proposals still in review aren't put forward to search engines
+STATUS_WORDS = {"running": "Training now", "paused": "Paused", "done": "Finished", "review": "In review",
+                "flagged": "Paused by flags"}
+_JOB_ID = re.compile(r"^[A-Za-z0-9_.-]{1,100}$")
+API_NOTES = {
+    "/api/stats": "Network totals: computers, compute, credits.",
+    "/api/jobs": "Every project (model): id, title, purpose, status, votes, credits_left, val_loss, params, recipe.",
+    "/api/jobs/{jid}": "One project with its training history and text samples.",
+    "/api/jobs/{jid}/weights": "The current weights (safetensors).",
+    "/api/datasets": "Approved and proposed datasets with licence, source and shard hashes.",
+    "/api/datasets/{did}": "One dataset.",
+    "/api/ledger": "The public, anonymous credit ledger (?who=FINGERPRINT&limit=N).",
+    "/api/whoami/{pub}": "Everything stored about one member key.",
+    "/api/catalog": "Allowed architectures, limits and approved datasets for proposals.",
+    "/api/presets": "Ready-made model sizes for proposals and what each costs.",
+    "/api/estimate": "Price a recipe before proposing it (parameters, memory, cost).",
+    "/api/config": "Public site settings (public URL, support link).",
+    "/api/requests": "Dataset suggestions from members and where their review stands.",
+    "/api/server-key": "The server's public signing key (workers pin it).",
+    "/api/blob/{name:path}": "Dataset shards and model weights for workers (checked against signed SHA-256 hashes).",
+    "/api/worker/hello": "Signed. A worker says hello and offers its capacity.",
+    "/api/worker/task": "Signed. Lease the next piece of training work.",
+    "/api/worker/submit/{tid}": "Signed. Submit a finished piece; it's checked on test data before credits are paid.",
+    "/api/propose/model": "Signed. Propose a project; its cost in credits is reserved and refunded if not approved.",
+    "/api/propose/dataset": "Signed. Suggest a dataset by link.",
+    "/api/donate": "Signed. Give credits to a project.",
+    "/api/vote": "Signed. Vote for a project, or take the vote back (after 500 credits of work).",
+    "/api/flag": "Signed. Flag a model for review.",
+}
+
+
+def _public_host(req: Request) -> str:
+    """The host the visitor asked for. Firebase Hosting passes it on in X-Forwarded-Host."""
+    return (req.headers.get("x-forwarded-host") or req.headers.get("host") or "").split(",")[0].strip().lower()
+
+
+def _listed_jobs() -> list:
+    js = [j for j in store.all("jobs") if j.get("status") in LISTED and j.get("kind") != "ops"]
+    return sorted(js, key=lambda j: (LISTED.index(j["status"]), -(j.get("created") or 0)))
+
+
+def _params(j) -> str:
+    try:
+        n = recipes.param_count(j["recipe"])
+    except Exception:
+        return ""
+    return f"{n / 1e6:.1f}M" if n >= 1e6 else f"{n / 1e3:.0f}K"
+
+
+@app.api_route("/robots.txt", methods=["GET", "HEAD"], include_in_schema=False)
+def robots_txt():
+    return Response("# Hive: a volunteer network that trains open AI models. People, search engines and AI agents are welcome.\n"
+                    f"# Guide for AI agents: {SITE_URL}/llms.txt\n"
+                    "User-agent: *\nAllow: /\nDisallow: /api/admin/\n\n"
+                    f"Sitemap: {SITE_URL}/sitemap.xml\n",
+                    media_type="text/plain; charset=utf-8", headers={"Cache-Control": "public, max-age=3600"})
+
+
+@app.api_route("/sitemap.xml", methods=["GET", "HEAD"], include_in_schema=False)
+def sitemap_xml():
+    def url(loc, t=None):
+        lm = f"<lastmod>{time.strftime('%Y-%m-%d', time.gmtime(t))}</lastmod>" if isinstance(t, (int, float)) and t > 0 else ""
+        return f"  <url><loc>{_html.escape(loc)}</loc>{lm}</url>"
+    urls = [url(SITE_URL + p) for p in SITE_PAGES]
+    urls += [url(f"{SITE_URL}/model.html?id={_quote(j['id'])}", j.get("finished") or j.get("started") or j.get("created"))
+             for j in _listed_jobs()]
+    xml = ('<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+           + "\n".join(urls) + "\n</urlset>\n")
+    return Response(xml, media_type="application/xml", headers={"Cache-Control": "public, max-age=3600"})
+
+
+def _api_summary(origin: str) -> str:
+    out = ["# Public HTTP API", "",
+           f"Base URL: {origin}. JSON in and out, no account or API key. Interactive docs: {origin}/api/docs",
+           "GET requests need nothing. Member requests (POST) are signed with the member's own key: headers X-Hive-Key "
+           "(public key bundle), X-Hive-Ts (unix seconds) and X-Hive-Sig, a hybrid ML-DSA-65 + Ed25519 signature over "
+           "\"METHOD\\nPATH\\nTS\\nsha256(body)\". Requests older than 5 minutes, or seen before, are refused. The `hive` "
+           "command and the MCP server sign for you, so agents rarely need to do this by hand.", ""]
+    for r in app.routes:
+        if not isinstance(r, APIRoute) or not r.path.startswith("/api/") or r.path.startswith("/api/admin"):
+            continue
+        note = API_NOTES.get(r.path) or (r.endpoint.__doc__ or "").strip().split("\n")[0]
+        out.append(f"- {' '.join(sorted(r.methods - {'HEAD'}))} {r.path}" + (f": {note}" if note else ""))
+    return "\n".join(out)
+
+
+def _faq_text() -> str:
+    page = (ROOT / "static" / "faq.html").read_text()
+    for block in re.findall(r'<script type="application/ld\+json">(.*?)</script>', page, re.S):
+        d = json.loads(block)
+        if d.get("@type") == "FAQPage":
+            return "# Questions and answers\n\n" + "\n\n".join(
+                f"## {q['name']}\n\n{q['acceptedAnswer']['text']}" for q in d["mainEntity"])
+    return ""
+
+
+def _models_text(origin: str) -> str:
+    out = ["# Models right now", ""]
+    for j in _listed_jobs():
+        out.append(f"- {j['title']} (id `{j['id']}`, {STATUS_WORDS.get(j['status'], j['status'])}, {_params(j)} parameters): "
+                   f"{(j.get('purpose') or '').strip()} Page: {origin}/model.html?id={_quote(j['id'])}"
+                   + (f" Download: {origin}/api/jobs/{_quote(j['id'])}/package.zip" if j.get("weights_blob") else ""))
+    return "\n".join(out if len(out) > 2 else out + ["No models yet."])
+
+
+@app.api_route("/llms-full.txt", methods=["GET", "HEAD"], include_in_schema=False)
+def llms_full_txt(req: Request):
+    """llms.txt, the Agent Skill, the API, the FAQ and today's models, in one file for AI agents."""
+    origin = _origin(req)
+    doc = lambda n: (ROOT / "agents" / n).read_text().replace("__SERVER__", origin).strip()
+    head = ("# Hive: everything for AI agents in one file\n\n"
+            "> Hive is a volunteer network that trains small, open AI models on idle computers. "
+            "This file joins the agent guide (/llms.txt, also served as /agents.md), the Agent Skill (/skill/SKILL.md), "
+            "a summary of the public API, the FAQ and the current models.")
+    parts = [head, doc("llms.txt"), f"# Agent Skill ({origin}/skill/SKILL.md)\n\n" + doc("SKILL.md"),
+             _api_summary(origin), _faq_text(), _models_text(origin)]
+    return Response("\n\n---\n\n".join(p for p in parts if p) + "\n", media_type="text/plain; charset=utf-8",
+                    headers={"Cache-Control": "public, max-age=300"})
+
+
+def _with_meta(page: str, title: str, desc: str, url: str) -> str:
+    t, d, u = _html.escape(title), _html.escape(desc), _html.escape(url)
+    page = re.sub(r"<title>.*?</title>", lambda m: f"<title>{t}</title>", page, count=1)
+    page = re.sub(r'(<meta (?:name|property)="(?:og:|twitter:)title" content=")[^"]*"', lambda m: m.group(1) + t + '"', page)
+    page = re.sub(r'(<meta (?:name|property)="(?:og:|twitter:)?description" content=")[^"]*"', lambda m: m.group(1) + d + '"', page)
+    return re.sub(r'(<link rel="canonical" href="|<meta property="og:url" content=")[^"]*"', lambda m: m.group(1) + u + '"', page)
+
+
+@app.api_route("/models.html", methods=["GET", "HEAD"], include_in_schema=False)
+def models_page():
+    """The models page with the list already in it, for readers and fetchers that don't run JavaScript."""
+    page = (ROOT / "static" / "models.html").read_text()
+    js, groups, e = _listed_jobs(), [], _html.escape
+    for st in LISTED:
+        rows = [f'<li><a href="/model.html?id={_quote(j["id"])}"><strong>{e(j["title"])}</strong></a>'
+                f'{" (" + _params(j) + " parameters)" if _params(j) else ""}: {e((j.get("purpose") or "").strip())}</li>'
+                for j in js if j["status"] == st]
+        if rows:
+            groups.append(f'<h2>{STATUS_WORDS[st]} <span class="mute">{len(rows)}</span></h2><ul class="ssr-models">{"".join(rows)}</ul>')
+    if groups:
+        page = page.replace('<p class="loading">Loading models…</p>', '<div class="ssr">' + "".join(groups) + "</div>", 1)
+    return HTMLResponse(page)
+
+
+@app.api_route("/model.html", methods=["GET", "HEAD"], include_in_schema=False)
+def model_page(id: str | None = None):
+    """One model's page with its title, purpose and key facts already in it (the JavaScript then fills in the rest)."""
+    page = (ROOT / "static" / "model.html").read_text()
+    if not id:
+        return HTMLResponse(page)
+    j = store.get("jobs", id) if _JOB_ID.match(id) else None
+    if not j or j.get("status") == "rejected":
+        return HTMLResponse(page.replace('<h1 id="title">Loading…</h1>', '<h1 id="title">Model not found</h1>', 1), status_code=404)
+    e, title, purpose = _html.escape, j.get("title") or j["id"], (j.get("purpose") or "").strip()
+    desc = (purpose[:197] + "…") if len(purpose) > 200 else (purpose or f"{title}: an open model trained by the Hive volunteer network.")
+    page = _with_meta(page, f"{title} · Hive", desc, f"{SITE_URL}/model.html?id={_quote(j['id'])}")
+    if j.get("status") not in LISTED:  # not reviewed yet, or paused by flags
+        page = page.replace("</head>", '<meta name="robots" content="noindex">\n</head>', 1)
+    h = j.get("history") or []
+    facts = [("Status", STATUS_WORDS.get(j.get("status"), j.get("status"))), ("Parameters", _params(j)),
+             ("Contributors", len(j.get("contributors", {}))), ("Updates accepted", j.get("accepted") or 0),
+             ("Test loss (data it never trained on)", round(h[-1]["val_loss"], 3) if h and isinstance(h[-1].get("val_loss"), (int, float)) else None)]
+    dl = "".join(f"<div><dt>{e(k)}</dt><dd>{e(str(v))}</dd></div>" for k, v in facts if v not in (None, ""))
+    links = [f'<a href="/api/jobs/{_quote(j["id"])}/package.zip">Download the model (weights, code and a script)</a>'] if j.get("weights_blob") else []
+    links.append('<a href="/models.html">All models</a>')
+    page = page.replace('<h1 id="title">Loading…</h1>', f'<h1 id="title">{e(title)}</h1>', 1)
+    page = page.replace('<p id="purpose"></p>', f'<p id="purpose">{e(purpose)}</p>', 1)
+    page = page.replace('<div id="body"></div>', f'<div id="body"><section class="band"><div class="wrap stack"><dl class="kv">{dl}</dl>'
+                        f'<p>{" · ".join(links)}</p></div></section></div>', 1)
+    return HTMLResponse(page)
+
+
+@app.middleware("http")
+async def discovery_headers(req: Request, call_next):
+    """Only thehivenet.web.app gets indexed; HTML pages point agents at /llms.txt."""
+    resp = await call_next(req)
+    if _public_host(req).endswith(".run.app"):
+        resp.headers["X-Robots-Tag"] = "noindex"
+    if resp.headers.get("content-type", "").startswith("text/html"):
+        resp.headers["Link"] = '</llms.txt>; rel="llms-txt", </llms-full.txt>; rel="llms-full-txt", </sitemap.xml>; rel="sitemap"'
+    return resp
+
+
 @app.middleware("http")
 async def headers(req: Request, call_next):
     resp = await call_next(req)
@@ -1263,4 +1555,6 @@ async def headers(req: Request, call_next):
     return resp
 
 
+from . import approve  # noqa: E402  (owner's /approve/<kind>/<id> pages, linked from text alerts)
+approve.install(app, __import__(__name__, fromlist=["_"]))
 app.mount("/", StaticFiles(directory=ROOT / "static", html=True), name="static")

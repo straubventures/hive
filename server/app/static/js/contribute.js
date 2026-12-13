@@ -12,6 +12,12 @@
   const savePrefs = () => { try { localStorage.setItem(PREF, JSON.stringify(prefs)); } catch (e) { } };
 
   let me = null, serverPub = null, worker = null, backend = null, running = false, current = null, battery = null;
+  // contribute.html?start=1 (the home page's "Start training" button) starts right away.
+  const params = new URLSearchParams(location.search);
+  const AUTO_START = params.get('start') === '1';
+  const FORCED = params.get('backend');
+  if (AUTO_START) { params.delete('start'); try { history.replaceState(history.state, '', location.pathname + (params.toString() ? '?' + params : '') + location.hash); } catch (e) { } }
+  let REMEMBERED = null; try { REMEMBERED = localStorage.getItem('hive_backend_ok'); } catch (e) { }
   const stats = { done: 0, earned: 0 };
 
   function log(msg, kind = '') {
@@ -23,20 +29,44 @@
   // When a step is slow (phones can take a minute on the first one), a line under the status
   // changes every few seconds so it's clear the tab is still working.
   const PATIENCE = {
-    Starting: ['Still loading the training engine…', 'Hold on, setting up your graphics chip…', 'Phones take a little longer here. Still going…', 'Almost there…'],
     Asking: ['Still waiting for the server…', 'Hold on, finding a piece of work for you…'],
     Downloading: ['Still downloading…', 'Hold on, this is the slow part on a phone connection…', 'Still going…'],
     Training: ['Yep, still working on it…', 'The first step is the slowest: your browser is preparing the model…', 'Hold on, still getting the first step done…', 'Still going. Later steps are much quicker…', 'Phones take a minute here. Still working…'],
     Checking: ['Still checking your work…', 'Hold on, the server is testing what you trained…'],
   };
+  // When a stage stays slow, these take over after the stage's own lines, in a shuffled order.
+  const PATIENCE_POOL = [
+    'Still working on it…', 'Nothing is stuck. It just takes a moment…', 'Still here, still going…',
+    'Your device is doing real work right now…', 'Taking its time, but moving…', 'Hang on a little longer…',
+    'Slow and steady…', 'This part is quiet, but busy…', 'Still on it…', 'All good, just a bit slower here…',
+    'Working through it…', 'Thanks for waiting…', 'Still crunching numbers…', 'Getting there…',
+    'Phones are slower at this than computers. That is fine…', 'The tab is still working, even when it looks still…',
+    'No need to do anything. It carries on by itself…', 'Every bit of this counts…', 'Still busy in the background…',
+    'One moment more…', 'Doing the careful part…', 'Bear with it…', 'The model is big for a phone. Still going…',
+    'Patience pays here: later steps are quicker…', 'Quietly working away…', 'Still making progress…',
+    'Nearly through this part…', 'Keeping at it…', 'You can leave this open and do something else…',
+    'Still turning over…', 'A little more time…', 'It will move on as soon as this part is done…',
+    'Still in progress…', 'Your graphics chip is busy with this…', 'Hold tight, still working…',
+    'Not frozen, just thinking…', 'Still adding things up…', 'Slower devices get there too…',
+    'Steady progress…', 'Plenty of work happening behind the scenes…', 'Still preparing the next bit…',
+    'It is fine to put the phone down for a minute…', 'This is normal for a first run…', 'Still chugging along…',
+    'Things are moving, just slowly…', 'Almost through the slow part…', 'Thanks for lending your device…',
+    'Still with you…', 'Working, working…', 'Each step teaches the model a little more…',
+    'Taking a careful moment…', 'Still calculating…', 'A few more seconds, probably…', 'Going as fast as this device can…',
+  ];
+  const shuffled = (a) => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+  let pool = shuffled(PATIENCE_POOL), poolN = 0;
   let patienceAt = Date.now(), patienceN = 0, curState = '';
   function patience(reset) {
     let el = $('#tab-patience');
     if (!el) { el = document.createElement('p'); el.id = 'tab-patience'; el.className = 'small mute'; el.setAttribute('aria-live', 'polite'); $('#tab-detail').after(el); }
     if (reset) { patienceAt = Date.now(); patienceN = 0; el.textContent = ''; return; }
-    const list = PATIENCE[curState];
-    if (!running || !list || Date.now() - patienceAt < 5000) return;
-    el.textContent = list[patienceN++ % list.length];
+    const list = PATIENCE[curState] || [];
+    if (!running || !['Asking', 'Downloading', 'Training', 'Checking'].includes(curState)) return;
+    if (Date.now() - patienceAt < (patienceN ? 4000 : 5000)) return;
+    if (patienceN < list.length) el.textContent = list[patienceN];
+    else { if (poolN >= pool.length) { pool = shuffled(PATIENCE_POOL); poolN = 0; } el.textContent = pool[poolN++]; }
+    patienceN++;
     patienceAt = Date.now();
   }
   setInterval(() => patience(false), 1000);
@@ -83,11 +113,12 @@
   // tab (leaving this page would stop the trainer), and other pages show a small status badge.
   const chan = ('BroadcastChannel' in self) ? new BroadcastChannel('hive-train') : null;
   const announce = (o) => { try { chan && chan.postMessage(o); } catch (e) { } };
-  let lastAnnounce = null;
+  let lastAnnounce = null, otherTab = false;
   if (chan) chan.onmessage = (e) => {
     const m = e.data || {};
     if (m.ping && running && lastAnnounce) announce(lastAnnounce);
     if (!running && m.state === 'training') { // another tab is already the worker
+      otherTab = true;
       $('#tab-detail').textContent = 'Your worker is already training in another tab. Starting here too would split the work.';
     }
   };
@@ -171,23 +202,115 @@
   }
   function resetEarning() { lossPts = []; $('#tab-err').textContent = "How wrong the model's guesses are"; document.title = 'Help in this tab · Hive'; }
 
+  // ---------- the training engine (a Web Worker) ----------
+  // Loaded in the background as soon as the page is idle, so Start goes straight to work.
+  // If it crashes, loses its graphics chip, or stops answering, a fresh one takes over.
+  let engine = null, handler = null, lastHeard = Date.now(), lastTick = Date.now(), restarts = [];
+  const RESTART = () => Object.assign(new Error('the training engine restarted'), { restart: true });
+  const engineLabel = (b) => ({ webgpu: 'your graphics chip (WebGPU)', webgl: 'your graphics chip (WebGL)', cpu: 'your processor only (slowest; image models only)' }[b] || b || 'not available in this browser');
+  function bootEngine() {
+    if (engine) return engine.ready;
+    const w = new Worker('/js/tabworker.js'), e = { worker: w, backend: null }, t0 = performance.now();
+    engine = e; worker = w; lastHeard = Date.now();
+    e.ready = new Promise((res) => { e.resolve = res; });
+    $('#tab-engine').textContent = 'getting ready in the background…';
+    w.onmessage = (ev) => {
+      if (engine !== e) return;
+      lastHeard = Date.now();
+      const m = ev.data;
+      if (m.type === 'pong') return;
+      if (m.type === 'ready') {
+        backend = e.backend = m.backend; e.verified = backend === 'cpu' || (!SMALL && m.verified !== false) || (checkedAfterTrouble && backend === 'webgl'); // phones: checked only if trouble shows up
+        try { if (backend && !FORCED) localStorage.setItem('hive_backend_ok', backend); } catch (err) { }
+        w.postMessage({ type: 'intensity', value: prefs.intensity });
+        if (running && blockedReason()) w.postMessage({ type: 'pause', value: true });
+        $('#tab-engine').textContent = engineLabel(backend);
+        log(`training engine ready: ${engineLabel(backend)} · ${((performance.now() - t0) / 1000).toFixed(1)}s`);
+        e.resolve(backend); return;
+      }
+      if (m.type === 'note') { log(m.message); return; }
+      if (m.type === 'verified') { e.verified = m.ok; if (e.onverified) e.onverified(m); return; }
+      if (m.type === 'lost') { restartEngine('Your graphics chip reset'); return; }
+      if (m.type === 'warm') { log(`graphics chip prepared for this model while downloading · ${m.seconds.toFixed(1)}s`); return; }
+      if (m.type === 'stage' && !e.backend) { $('#tab-engine').textContent = m.message; return; }
+      if (handler) handler(m);
+    };
+    const crashed = (ev) => { if (ev && ev.preventDefault) ev.preventDefault(); restartEngine('The training engine stopped unexpectedly'); };
+    w.onerror = crashed; w.onmessageerror = crashed;
+    // After a restart, reuse the backend that already passed its check.
+    w.postMessage({ type: 'init', backend: FORCED || backend || REMEMBERED, small: SMALL });
+    return e.ready;
+  }
+  function restartEngine(reason) {
+    const old = engine; if (!old) return;
+    engine = null; worker = null;
+    try { old.worker.terminate(); } catch (e) { }
+    old.resolve(null);
+    const h = handler; handler = null;
+    const now = Date.now(); restarts = restarts.filter(t => now - t < 600000); restarts.push(now);
+    if (restarts.length >= 4) {
+      log(`${reason}. It has restarted several times in a few minutes, so it's taking a break.`, 'bad');
+      if (h) h({ type: 'restart' });
+      stop(); markLive(false);
+      setState('Stopped', 'The training engine kept stopping on this device. Press Start training to try again, maybe with a lower share of time.');
+      return;
+    }
+    if (micro !== 1) micro = micro ? Math.max(1, micro >> 1) : 4; // smaller pieces use less memory
+    log(`${reason}, so a fresh one started by itself and carries on (pieces of ${micro}).`);
+    if (h) h({ type: 'restart' });
+    if (running) bootEngine();
+  }
+  // Watchdog: ping the engine; if it hasn't said anything for minutes while it should be
+  // working, replace it. (A frozen background page doesn't count: timers stop there too.)
+  setInterval(() => {
+    const now = Date.now();
+    if (now - lastTick > 30000) lastHeard = now; // the page itself was asleep
+    lastTick = now;
+    if (!engine || !running) { lastHeard = now; return; }
+    engine.worker.postMessage({ type: 'ping' });
+    if (now - lastHeard > (SMALL ? 300000 : 180000)) restartEngine('The training engine stopped answering');
+  }, 15000);
+
+  // Phones skip the up-front graphics check (it takes minutes on some). If a piece then comes
+  // back wrong, run the check once; if the chip really miscalculates, use the processor instead.
+  let checkedAfterTrouble = false;
+  async function checkEngineAfterTrouble() {
+    const e = engine;
+    if (!e || e.verified || checkedAfterTrouble || backend === 'cpu') return;
+    checkedAfterTrouble = true;
+    setState('Checking', 'making sure your graphics chip calculates correctly');
+    const m = await new Promise((res) => { e.onverified = res; e.worker.postMessage({ type: 'verify' }); });
+    if (m.ok) { log('Your graphics chip checked out fine.'); e.verified = true; return; }
+    log(`Your graphics chip's results didn't match the expected ones (${m.got}), so this tab uses your processor from now on.`, 'bad');
+    try { localStorage.setItem('hive_backend_ok', 'cpu'); } catch (err) { }
+    engine = null; worker = null; try { e.worker.terminate(); } catch (err) { }
+    backend = 'cpu';
+    if (running) bootEngine();
+  }
+
+  if (params.has('debug')) window.__hiveTab = { crash: () => engine && engine.worker.onerror(new Event('error')), hang: () => { lastHeard = 0; } };
+
   function trainInWorker(task, weights, shard) {
     return new Promise((resolve, reject) => {
-      worker.onmessage = (e) => {
-        const m = e.data;
+      handler = (m) => {
+        if (m.type === 'restart') { handler = null; reject(RESTART()); return; }
         if (m.type === 'stage') { $('#tab-detail').textContent = m.message; patience(true); return; }
         if (m.type === 'usage') { showUsage(m.busy, m.backend); return; }
         if (m.type === 'progress') {
           if (m.step <= 2) $('#tab-detail').textContent = task.title;
-          if (m.step > 1) patience(true);
+          patience(true);
           const f = m.step / m.of;
           $('#tab-bar').style.width = (100 * f) + '%';
           $('#tab-progress').textContent = `step ${m.step} of ${m.of} · ${Math.round(m.elapsed)}s` + (f < 1 ? ` · about ${Math.max(1, Math.round(m.elapsed / f - m.elapsed))}s to go` : '');
           showEarning(task, f, m.loss);
-        } else if (m.type === 'done') resolve(m);
-        else if (m.type === 'error') reject(new Error(m.message));
+        } else if (m.type === 'done') { handler = null; resolve(m); }
+        else if (m.type === 'error') {
+          handler = null;
+          if (/context|lost|webgl|gpu|memory/i.test(m.message) && m.message !== 'stopped') { restartEngine('Your graphics chip ran into trouble'); reject(RESTART()); }
+          else reject(new Error(m.message));
+        }
       };
-      worker.postMessage({ type: 'train', task, weights, shard, micro }, [weights, shard]);
+      engine.worker.postMessage({ type: 'train', task, weights, shard, micro }, [weights, shard]);
     });
   }
 
@@ -196,11 +319,14 @@
     while (running) {
       try {
         const why = blockedReason();
-        if (why) { setState('Waiting', why); worker.postMessage({ type: 'pause', value: true }); await sleep(2000); continue; }
+        if (why) { setState('Waiting', why); if (worker) worker.postMessage({ type: 'pause', value: true }); await sleep(2000); continue; }
         setState('Asking', 'asking the server for a piece of work');
-        const hi = await HiveID.signedFetch('/api/worker/hello', { offer: { cores: Math.max(1, Math.floor((navigator.hardwareConcurrency || 2) / 2)), ram_gb: 1, gpu: backend !== 'cpu', client: 'tab' }, ref: localStorage.getItem('hive_ref') || undefined });
+        // The engine keeps getting ready (if it isn't yet) while we ask for work and download.
+        const ready = bootEngine(), eng = engine;
+        const be = backend || FORCED || REMEMBERED || 'webgl';
+        const hi = await HiveID.signedFetch('/api/worker/hello', { offer: { cores: Math.max(1, Math.floor((navigator.hardwareConcurrency || 2) / 2)), ram_gb: 1, gpu: be !== 'cpu', client: 'tab' }, ref: localStorage.getItem('hive_ref') || undefined });
         showInvites(hi);
-        const r = await HiveID.signedFetch('/api/worker/task', { ram_gb: 1.5, archs: backend === 'cpu' ? ['small-cnn'] : [] });
+        const r = await HiveID.signedFetch('/api/worker/task', { ram_gb: 1.5, archs: be === 'cpu' ? ['small-cnn'] : [] });
         if (!r.task) { setState('Waiting', r.reason || 'no work right now'); await sleep((r.retry_in || 60) * 1000); continue; }
         if (!await HiveID.verifyServer(serverPub, r.task, r.sig)) throw new Error('task signature invalid; refusing it');
         const task = JSON.parse(r.task);
@@ -209,12 +335,20 @@
         setState('Downloading', task.title);
         const dl = { got: 0, total: 0, show() { setState('Downloading', `the model and a slice of its data · ${mb(this.got)}${this.total ? ' of ' + mb(this.total) : ''}`); if (this.total) $('#tab-bar').style.width = (100 * this.got / this.total) + '%'; } };
         const t0 = performance.now();
-        const [w, s] = await Promise.all([blob(task.weights.url, task.weights.sha256, dl), blob(task.shard.url, task.shard.sha256, dl)]);
+        const files = Promise.all([blob(task.weights.url, task.weights.sha256, dl), blob(task.shard.url, task.shard.sha256, dl)]);
+        files.catch(() => { });
+        // While the files download, the engine prepares the graphics chip for this exact model.
+        ready.then((b) => { if (running && engine === eng && b && b !== 'cpu') eng.worker.postMessage({ type: 'warm', recipe: task.recipe, kind: task.data_kind, micro }); });
+        const [w, s] = await files;
         log(`downloaded ${mb(dl.got)} and checked both fingerprints · ${((performance.now() - t0) / 1000).toFixed(1)}s`);
+        if (!engine || !engine.backend) { setState('Training', 'getting started · the training engine is almost ready'); }
+        await ready;
+        if (!running) continue;
+        if (engine !== eng || !engine.backend) throw RESTART();
         $('#tab-bar').style.width = '0';
         setState('Training', 'getting started');
         log(`training ${task.title}, round ${task.round}`);
-        worker.postMessage({ type: 'pause', value: false });
+        engine.worker.postMessage({ type: 'pause', value: false });
         resetEarning();
         const out = await trainInWorker(task, w, s);
         setState('Checking', 'the server is checking your work');
@@ -227,33 +361,42 @@
           for (const id of ['#tab-balance', '#tab-earned']) { const el = $(id); el.classList.remove('pop'); void el.offsetWidth; el.classList.add('pop'); }
           $('#tab-pending').textContent = '+' + fmt(res.credits, 2) + ' paid'; $('#tab-pay').textContent = 'added to your credits';
           appNudge();
-        } else { log(`not accepted: ${res.reason}`, 'bad'); $('#tab-pending').textContent = 'not paid'; $('#tab-pay').textContent = res.reason; }
+        } else { log(`not accepted: ${res.reason}`, 'bad'); $('#tab-pending').textContent = 'not paid'; $('#tab-pay').textContent = res.reason; await checkEngineAfterTrouble(); }
         resetEarning();
         $('#tab-done').textContent = stats.done; $('#tab-earned').textContent = fmt(stats.earned, 2);
         $('#tab-bar').style.width = '0'; $('#tab-progress').textContent = '';
         backoff = 5;
       } catch (e) {
         if (!running) break;
+        if (e.restart) { setState('Starting', 'a fresh training engine is taking over'); await sleep(1000); continue; }
         log('problem: ' + e.message, 'bad'); setState('Problem', e.message);
+        if (/invalid numbers/.test(e.message)) { await checkEngineAfterTrouble(); continue; }
         await sleep(backoff * 1000); backoff = Math.min(backoff * 2, 300);
       }
     }
     current = null;
     markLive(false);
-    setState('Stopped', 'press Start to help'); announce({ state: 'stopped' }); resetEarning(); $('#tab-earn').hidden = true; $('#tab-use').hidden = true;
+    setState('Stopped', 'press Start training to begin'); announce({ state: 'stopped' }); resetEarning(); $('#tab-earn').hidden = true; $('#tab-use').hidden = true;
   }
 
   // Phones: smaller pieces per step. If the tab vanished mid-training last time (the browser
   // usually does that when it runs out of memory), go smaller still.
   const SMALL = /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Mac/.test(navigator.platform))
     || (navigator.deviceMemory && navigator.deviceMemory <= 4);
-  let crashes = 0;
+  let crashes = 0, crashedLastTime = false, crashTimes = [];
   try {
     crashes = +localStorage.getItem('hive_tab_crashes') || 0;
-    if (localStorage.getItem('hive_tab_live')) { crashes++; localStorage.setItem('hive_tab_crashes', crashes); localStorage.removeItem('hive_tab_live'); }
+    crashTimes = JSON.parse(localStorage.getItem('hive_tab_crash_times') || '[]').filter(t => Date.now() - t < 600000);
+    if (localStorage.getItem('hive_tab_live')) {
+      crashedLastTime = true; crashes++; crashTimes.push(Date.now());
+      localStorage.setItem('hive_tab_crashes', crashes); localStorage.removeItem('hive_tab_live');
+    }
+    localStorage.setItem('hive_tab_crash_times', JSON.stringify(crashTimes));
   } catch (e) { }
+  // Restart by itself after a crash, unless it keeps crashing (4 times in 10 minutes).
+  const crashLoop = crashTimes.length >= 4;
   if (!SMALL) crashes = Math.min(crashes, 1); // computers rarely need this; don't slow them down for good
-  const micro = crashes >= 2 ? 1 : crashes === 1 ? 2 : SMALL ? 4 : 0;
+  let micro = crashes >= 2 ? 1 : crashes === 1 ? 2 : SMALL ? 4 : 0;
   const markLive = (on) => { try { on ? localStorage.setItem('hive_tab_live', Date.now()) : localStorage.removeItem('hive_tab_live'); } catch (e) { } };
   window.addEventListener('pagehide', () => markLive(false));
 
@@ -276,23 +419,12 @@
     markLive(true);
     if (crashes) log(`This tab closed by itself last time (usually the browser running out of memory), so it now trains in smaller pieces (${micro} at a time).`);
     $('#tab-start').textContent = 'Stop'; $('#tab-start').classList.add('on');
-    if (!worker) {
-      worker = new Worker('/js/tabworker.js');
-      setState('Starting', 'loading the training engine (TensorFlow.js, about 2 MB)');
-      const t0 = performance.now();
-      backend = await new Promise((res) => { worker.onmessage = (e) => { if (e.data.type === 'stage') $('#tab-detail').textContent = e.data.message; if (e.data.type === 'note') log(e.data.message); if (e.data.type === 'ready') res(e.data.backend); }; let remembered = null; try { remembered = localStorage.getItem('hive_backend_ok'); } catch (e) { }
-        worker.postMessage({ type: 'init', backend: new URLSearchParams(location.search).get('backend') || remembered }); });
-      try { if (backend) localStorage.setItem('hive_backend_ok', backend); } catch (e) { }
-      worker.postMessage({ type: 'intensity', value: prefs.intensity });
-      const label = { webgpu: 'your graphics chip (WebGPU)', webgl: 'your graphics chip (WebGL)', cpu: 'your processor only (slowest; image models only)' }[backend] || backend;
-      $('#tab-engine').textContent = label;
-      log(`training engine ready: ${label} · ${((performance.now() - t0) / 1000).toFixed(1)}s`);
-    }
+    bootEngine(); // usually already loaded in the background
     loop();
   }
   function stop() {
     running = false;
-    $('#tab-start').textContent = 'Start helping'; $('#tab-start').classList.remove('on');
+    $('#tab-start').textContent = 'Start training'; $('#tab-start').classList.remove('on');
     if (worker) worker.postMessage({ type: 'stop' });
   }
 
@@ -380,9 +512,30 @@
     const msg = $('#own-msg'); msg.textContent = 'Sending…';
     try {
       const j = await HiveID.signedFetch('/api/propose/model', { title: $('#own-title').value, purpose: $('#own-purpose').value, recipe: ownRecipe() });
-      msg.innerHTML = `Sent for review. It will appear on <a href="/model.html?id=${encodeURIComponent(j.id)}">its public page</a>; credits are held until a reviewer approves it, and refunded if not.`;
+      let job = j;
+      // The automated checks run in the background (usually under a minute): follow them.
+      if (job.status === 'checking') {
+        msg.textContent = 'Running the automated checks…';
+        for (let i = 0; i < 60 && job.status === 'checking'; i++) {
+          await sleep(3000);
+          try { const r = await fetch('/api/jobs/' + encodeURIComponent(j.id)); if (r.ok) job = { ...job, ...(await r.json()) }; } catch (e) { }
+        }
+      }
+      showProposal(msg, { ...job, id: job.id || j.id });
       balance();
     } catch (e) { msg.textContent = e.message; }
+  }
+  function showProposal(msg, j) {
+    const page = `<a href="/model.html?id=${encodeURIComponent(j.id)}">its public page</a>`;
+    const checks = Array.isArray(j.checks) ? j.checks : [];
+    const list = checks.length ? '<ul class="small own-checks">' + checks.map(c => `<li>${esc(c.name)}: ${c.ok ? 'passed' : 'did not pass'}${c.detail ? ' · ' + esc(c.detail) : ''}</li>`).join('') + '</ul>' : '';
+    if (j.status === 'running') msg.innerHTML = `All checks passed — it's training now. You can follow it on ${page}.` + list;
+    else if (j.status === 'rejected') {
+      const bad = checks.filter(c => !c.ok);
+      const why = bad.length ? bad.map(c => esc(c.name) + (c.detail ? ` (${esc(c.detail)})` : '')).join(', ') : 'one of the automated checks';
+      msg.innerHTML = `It didn't start: ${why} didn't pass. Your credits were refunded, so you can adjust it and try again.` + list;
+    } else if (j.status === 'checking') msg.innerHTML = `The automated checks are taking longer than usual. They carry on without this page; see ${page} for the result.` + list;
+    else msg.innerHTML = `A person will take a quick look (one of the automated checks couldn't finish). Your credits are held until then and refunded if it isn't approved. It's on ${page}.` + list;
   }
   async function donate(ev) {
     ev.preventDefault();
@@ -404,6 +557,8 @@
   }
 
   async function init() {
+    // Load the training engine in the background now, so pressing Start goes straight to work.
+    if (!crashLoop) (window.requestIdleCallback || ((f) => setTimeout(f, 300)))(() => { try { bootEngine(); } catch (e) { } }, { timeout: 1500 });
     try {
       if (!HiveID.supported()) throw new Error('unsupported');
       me = await HiveID.identity();
@@ -443,7 +598,15 @@
       } catch (e) { $('#don-msg').textContent = 'Nothing to donate yet.'; }
     };
     document.addEventListener('visibilitychange', () => { if (worker && running) worker.postMessage({ type: 'pause', value: !!blockedReason() }); });
-    setState('Stopped', 'press Start to help');
+    setState('Stopped', 'press Start training to begin');
+    if (crashedLastTime && crashLoop) {
+      setState('Stopped', 'This tab closed by itself a few times in the last few minutes, so it is waiting for you. Press Start training to try again; a lower share of time can help.');
+    } else if (crashedLastTime || AUTO_START) {
+      announce({ ping: true }); await sleep(400); // don't start a second worker if another tab is training
+      if (otherTab) return;
+      if (crashedLastTime) log('This tab closed by itself while training, so it started again on its own.');
+      start();
+    }
   }
   init();
 }

@@ -16,7 +16,7 @@ Guide: https://thehivenet.web.app/llms.txt. Ways in, all doing the same thing:
 
 - `pip install hivenet`, then `hive setup --share gentle --json` and `hive start --background --json`
 - MCP server (MCP Registry: `io.github.straubventures/hive`): `{"mcpServers": {"hive": {"command": "uvx", "args": ["hivenet@0.2.0"]}}}`
-- Claude Code plugin (skill + MCP server): `/plugin install hive --marketplace straubventures/hive`
+- Claude Code plugin (skill + MCP server): `/plugin marketplace add straubventures/hive` then `/plugin install hive@hive`
 - Agent Skill: https://thehivenet.web.app/skill/SKILL.md
 
 ## Run locally

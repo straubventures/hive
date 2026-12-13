@@ -5,6 +5,21 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Model · Hive</title>
 <meta name="description" content="A model trained by the Hive volunteer network: purpose, recipe, training curve, samples and weights.">
+<link rel="canonical" href="https://thehivenet.web.app/model.html">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Hive">
+<meta property="og:title" content="Model · Hive">
+<meta property="og:description" content="A model trained by the Hive volunteer network: purpose, recipe, training curve, samples and weights.">
+<meta property="og:url" content="https://thehivenet.web.app/model.html">
+<meta property="og:image" content="https://thehivenet.web.app/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Hive: lend your idle computer to train open AI models.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Model · Hive">
+<meta name="twitter:description" content="A model trained by the Hive volunteer network: purpose, recipe, training curve, samples and weights.">
+<meta name="twitter:image" content="https://thehivenet.web.app/og.png">
+<link rel="alternate" type="text/plain" title="Guide for AI agents" href="/llms.txt">
 <meta name="color-scheme" content="light dark">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 1.6 21 6.8v10.4l-9 5.2-9-5.2V6.8z' fill='%23ffc21a' stroke='%2316130f' stroke-width='2' stroke-linejoin='round'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/css/fonts.css">
@@ -24,7 +39,7 @@
       <a href="/credits.html">Credits</a>
       <a href="/safety.html">Safety</a>
       <a href="/privacy.html">Privacy</a>
-      <a class="btn btn-tab" href="/contribute.html">Help in this tab</a>
+      <a class="btn btn-tab" href="/contribute.html">Train in this tab</a>
       <a class="btn btn-primary" href="/download.html">Download</a>
     </nav>
   </div>
@@ -158,6 +173,7 @@ python use.py ${r.arch === "tiny-gpt" ? '"Once upon a time"' : "picture.png"}</c
       <div>
         <h2>Review record</h2>
         ${rv ? `<p><strong>${esc(rv.decision === "approve" ? "Approved" : rv.decision)}</strong> by ${esc(rv.by)}, ${esc(H.date(rv.at))}</p>${rv.notes ? `<p class="note">${esc(rv.notes)}</p>` : ""}` : '<p class="mute">Not reviewed yet.</p>'}
+        ${(j.checks || []).length ? `<ul class="small" style="padding-left:1.1em;margin:.4em 0">${j.checks.map((c) => `<li>${c.ok ? "✓" : "•"} <strong>${esc({ words: "Wording", purpose: "Purpose", trains: "Trains correctly" }[c.name] || c.name)}</strong>: ${esc(c.detail)}</li>`).join("")}</ul>` : ""}
       </div>
     </div>
   </section>

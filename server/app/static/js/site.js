@@ -11,12 +11,12 @@ if (/Mobi|Android|iPhone|iPad/i.test(navigator.userAgent) || (navigator.maxTouch
 
   H.$ = (s, el) => (el || document).querySelector(s);
 
-  // Invite links (?ref=code): remembered in this browser only, sent once when you start helping.
+  // Invite links (?ref=code): remembered in this browser only, sent once when you start training.
   try {
     const ref = new URLSearchParams(location.search).get("ref");
     if (ref && /^[0-9a-f]{10}$/.test(ref) && !localStorage.getItem("hive_ref")) localStorage.setItem("hive_ref", ref);
   } catch (e) { /* storage blocked */ }
-  // While a Hive tab is training, the nav's "Help in this tab" becomes "Your worker", and other
+  // While a Hive tab is training, the nav's "Train in this tab" becomes "Your worker", and other
   // pages show a small badge. (Browsers don't let one tab bring another to the front, so the
   // link tells you which tab to switch to instead of opening a second worker.)
   if ("BroadcastChannel" in window) {
@@ -205,3 +205,14 @@ document.addEventListener("click", (e) => {
   if (t) { const on = t.classList.toggle("open"); t.setAttribute("aria-expanded", String(on)); }
 });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") document.querySelectorAll(".tip.open").forEach((x) => { x.classList.remove("open"); x.setAttribute("aria-expanded", "false"); }); });
+
+// Footer: link the FAQ on every page (pages share a footer by copy; this saves editing each one).
+(function () {
+  const add = () => {
+    const nav = document.querySelector(".site-foot nav");
+    if (!nav || nav.querySelector('a[href="/faq.html"]')) return;
+    const a = document.createElement("a"); a.href = "/faq.html"; a.textContent = "FAQ";
+    nav.insertBefore(a, nav.querySelector('a[href="/admin.html"]'));
+  };
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", add); else add();
+})();

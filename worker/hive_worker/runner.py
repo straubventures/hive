@@ -33,30 +33,43 @@ SANDBOX = """(version 1)
 """
 
 
+OFFLINE = "Can't reach the Hive server right now (it may be restarting, or your internet is down). Trying again shortly."
+
+
+class Offline(RuntimeError):
+    pass
+
+
 class Client:
     def __init__(self):
         self.k = config.key()
         self.pub = self.k.id  # member id (hash of public keys)
         self.http = requests.Session()
 
-    def post(self, path, obj=None, raw=None, extra=None, timeout=60):
-        """Signed POST. Retries network failures with the SAME body (and so the same
-        idempotency key / task id) and a fresh signature, so a retry never double-applies."""
+    def post(self, path, obj=None, raw=None, extra=None, timeout=60, patience=8, on_wait=None):
+        """Signed POST. Retries network failures and 5xx with the SAME body (and so the same
+        idempotency key / task id) and a fresh signature, so a retry never double-applies.
+        Keeps trying for `patience` seconds (backoff capped at 20 s); on_wait(text) is told why."""
         if raw is None:
             obj = dict(obj or {})
             obj.setdefault("idem", secrets.token_urlsafe(16))
         body = raw if raw is not None else json.dumps(obj).encode()
-        for attempt in range(4):
+        t0, delay = time.time(), 1
+        while True:
             h = signing.auth_headers(self.k, "POST", path, body) | {"Content-Type": "application/octet-stream" if raw is not None else "application/json"}
             h |= extra or {}
             try:
                 r = self.http.post(config.SERVER + path, data=body, headers=h, timeout=timeout)
-                if r.status_code < 500 or attempt == 3:
+                if r.status_code < 500 or time.time() - t0 >= patience:
                     break
-            except (requests.ConnectionError, requests.Timeout):
-                if attempt == 3:
-                    raise
-            time.sleep(2 ** attempt)
+                why = "The Hive server is having trouble"
+            except (requests.ConnectionError, requests.Timeout) as e:
+                if time.time() - t0 >= patience:
+                    raise Offline(OFFLINE) from e
+                why = "Can't reach the Hive server"
+            if on_wait:
+                on_wait(f"{why}; trying again (keeping your finished work)")
+            time.sleep(min(delay, 20, max(0.0, patience - (time.time() - t0)) + 0.1)); delay *= 2
         if r.status_code >= 400:
             raise RuntimeError(f"{r.status_code}: {r.json().get('detail', r.text) if 'json' in r.headers.get('content-type','') else r.text[:200]}")
         return r.json()
@@ -188,7 +201,8 @@ class Worker:
             self.set("uploading", task["title"])
             self.count_bytes(len(delta))
             r = self.c.post(f"/api/worker/submit/{task['task_id']}", raw=delta,
-                            extra={"X-Hive-Meta": json.dumps(res)}, timeout=300)
+                            extra={"X-Hive-Meta": json.dumps(res)}, timeout=300,
+                            patience=180, on_wait=lambda m: self.set("uploading", f"{task['title']}: {m}"))
             self.status["balance"] = r["balance"]
             st = config.state()
             if r["accepted"]:
@@ -254,6 +268,8 @@ class Worker:
                     raise
                 backoff = 5
             except Exception as e:
+                if isinstance(e, (requests.ConnectionError, requests.Timeout)):
+                    e = Offline(OFFLINE)
                 self.set("error", str(e)[:300]); self.log(f"problem: {str(e)[:200]}")
                 time.sleep(backoff); backoff = min(backoff * 2, 300)
                 self.status["balance"] = None if "401" in str(e) else self.status["balance"]

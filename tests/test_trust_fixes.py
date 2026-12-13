@@ -88,17 +88,20 @@ def test_starting_bonus_stays_locked_except_what_is_spent():
     assert post(i, "/api/donate", {"target": "someone-else", "amount": big}).status_code == 400
 
 
+HAS_DATA = {"shards": [{"blob": "x", "sha256": "x", "size": 1}], "val_shard": {"blob": "v", "sha256": "v", "size": 1}}
+
+
 def test_dataset_notice_has_a_floor_for_admins():
     x = c.post("/api/admin/admins", json={"name": "Nia"}, headers=OWNER).json()
     X = {"Authorization": "Bearer " + x["token"]}
     main.store.put("datasets", "ds-n", {"id": "ds-n", "kind": "text", "status": "review", "name": "N", "license": "CC0",
-                                         "screen": [{"ok": True}]})
+                                         "screen": [{"ok": True}], **HAS_DATA})
     r = c.post("/api/admin/review", json={"kind": "dataset", "id": "ds-n", "decision": "approve", "notice_days": -5}, headers=X)
     assert r.status_code == 200, r.text
     if True:
         d = main.store.get("datasets", "ds-n")
         assert d["status"] == "notice" and d["notice_until"] >= time.time() + 7 * 86400 - 60
-    main.store.put("datasets", "ds-o", {"id": "ds-o", "kind": "text", "status": "review", "name": "O", "license": "CC0"})
+    main.store.put("datasets", "ds-o", {"id": "ds-o", "kind": "text", "status": "review", "name": "O", "license": "CC0", **HAS_DATA})
     c.post("/api/admin/review", json={"kind": "dataset", "id": "ds-o", "decision": "approve", "notice_days": -5}, headers=OWNER)
     assert main.store.get("datasets", "ds-o")["status"] == "approved"  # owner may skip, but never negative
     assert main.store.get("datasets", "ds-o")["notice_until"] is None

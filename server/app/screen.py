@@ -1,6 +1,6 @@
-"""Automated first-pass content screening. Strong terms block a proposal outright;
-softer terms are shown to the human reviewer. Passing the screen never approves
-anything: every dataset and model is also reviewed by a person."""
+"""Automated first-pass word screening. Strong terms block a proposal outright; softer
+terms send it to a person. Projects that pass this and the checks in safety.py start
+on their own; datasets are scanned by safety.py and still approved by an admin."""
 import re
 
 BLOCK = ["porn", "xxx", "nsfw", "hentai", "onlyfans", "rule34", "erotic", "fetish", "nude", "nudity",

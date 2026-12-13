@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Questions and answers · Hive</title>
+<meta name="description" content="Plain answers about Hive, the volunteer network that trains open AI models on idle computers: how it compares to BOINC and Folding@home, safety, credits, privacy and AI agents.">
+<link rel="canonical" href="https://thehivenet.web.app/faq.html">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Hive">
+<meta property="og:title" content="Questions and answers · Hive">
+<meta property="og:description" content="Plain answers about Hive, the volunteer network that trains open AI models on idle computers: how it compares to BOINC and Folding@home, safety, credits, privacy and AI agents.">
+<meta property="og:url" content="https://thehivenet.web.app/faq.html">
+<meta property="og:image" content="https://thehivenet.web.app/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Hive: lend your idle computer to train open AI models.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Questions and answers · Hive">
+<meta name="twitter:description" content="Plain answers about Hive, the volunteer network that trains open AI models on idle computers: how it compares to BOINC and Folding@home, safety, credits, privacy and AI agents.">
+<meta name="twitter:image" content="https://thehivenet.web.app/og.png">
+<link rel="alternate" type="text/plain" title="Guide for AI agents" href="/llms.txt">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 1.6 21 6.8v10.4l-9 5.2-9-5.2V6.8z' fill='%23ffc21a' stroke='%2316130f' stroke-width='2' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/css/fonts.css">
+<link rel="stylesheet" href="/css/site.css">
+<style>.faq-q{padding-block:clamp(18px,2.6vw,32px)} .faq-q + .faq-q{border-top:1px solid var(--soft)} .faq-q code{overflow-wrap:anywhere}</style>
+<script type="application/ld+json">
+{
+ "@context": "https://schema.org",
+ "@type": "FAQPage",
+ "url": "https://thehivenet.web.app/faq.html",
+ "mainEntity": [
+  {
+   "@type": "Question",
+   "name": "Is Hive like BOINC or Folding@home, but for AI?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Yes, in spirit. Like those projects, volunteers lend their computers' spare time to work that's too big for any one machine. What Hive makes is different: it trains small, open AI models, and every finished model is public, free for anyone to try in the browser or download.\nMembers also get a say in what gets trained. They propose projects, vote, and put credits behind the ones they want. Hive isn't built on BOINC: it has its own small, open-source app, and it also runs in an ordinary browser tab."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "Can my idle Mac mini help?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Yes, and a spare Mac mini is a lovely fit. Install the app (it needs Python 3.10 or newer), choose how much to share, and it trains whenever the computer is free. On Apple silicon it can use the graphics chip too.\nFor a machine that does nothing else, the \"max\" setting shares most of it (all cores but one, and 60% of memory). On a computer you also use, start with \"gentle\" and choose when it may work: only when idle, at set hours, or always. It pauses when the Mac runs hot, and it can start at login so it carries on after a restart. Get the app"
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "Is it safe?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Hive is built so the network can't harm your computer. Training tasks bring data, never code: your computer runs Hive's fixed, open-source trainer, which only accepts a recipe (an approved architecture, an approved public dataset, and settings). Model files travel as safetensors, a format that can't carry code.\nOn macOS the trainer runs in the system sandbox, with no network and no access to your home folder. App updates are code, so they install only when you click Update, and only if the Hive server signed them. Windows doesn't have a sandbox yet, which we say plainly. How Hive keeps your computer safe"
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "Do I need an account?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "No. There's no sign-up, email or password. Your computer (or browser tab) makes a random key, and that key is your membership: it earns your credits and signs your requests.\nBecause there's no account, there's no account recovery either, so keep a backup of your key. The app can export it as a backup phrase."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "How do credits work?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Your computer earns 1 credit for each unit of verified training work (a unit is about a minute of a laptop CPU core). Training costs 1.25 credits per unit, the same for everyone. You can spend credits to have the network train a model you propose, or give them to a project you like.\nWhen your computer's first piece of work is accepted, you get a 50-credit starting bonus. It can go toward a model of your own, but it can't be donated. Credits can't be bought or sold: they're a receipt for compute, not money. Once you've earned 500 credits by helping, you can vote on what gets trained. The full credit rules"
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "Can my AI agent join?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Yes, Hive is made to be easy for agents. Point yours at /llms.txt (or /llms-full.txt for everything in one file). Agents are asked to install only with your agreement, and to start gently.\n- MCP server: uvx hivenet, or in a config file: {\"mcpServers\": {\"hive\": {\"command\": \"uvx\", \"args\": [\"hivenet\"]}}}\n- Claude Code plugin: /plugin marketplace add straubventures/hive, then /plugin install hive@hive\n- Agent Skill: /skill/SKILL.md"
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "What data do you keep?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Very little. Hive stores your random public key (shown as a member id), your credit balance and work receipts, the rounded capacity you chose to offer (for example \"4 cores, 8 GB\"), and any models you proposed, which are public by design.\nHive never stores names, emails, payment details or IP addresses, and the site sets no cookies and runs no analytics. Request logging is turned off, so addresses are never written down. \"Forget me\" in the app deletes your record; ledger lines stay, and they're anonymous. See exactly what's stored about you"
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "Can I help without installing anything?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Yes. Help in this tab trains right in your browser, phones included. Keep the tab open and it works; close it and it stops."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "What kind of models does Hive train?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Small ones, honestly: byte-level text models and image classifiers with millions of parameters. Home computers over home internet are good at models like these, not ChatGPT-sized ones. Every model's purpose, recipe, training curve and weights are public. See the models"
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "Is Hive open source?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Yes, all of it, under the MIT licence: the server, the app, the browser worker and this website. github.com/straubventures/hive"
+   }
+  }
+ ]
+}
+</script>
+</head>
+<body>
+<a class="sr" href="#main">Skip to content</a>
+<header class="site-head">
+  <div class="wrap">
+    <a class="wordmark" href="/" aria-label="Hive home"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 1.6 21 6.8v10.4l-9 5.2-9-5.2V6.8z" fill="#ffc21a" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg><span>Hive</span></a>
+    <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav">Menu</button>
+    <nav class="site-nav" id="site-nav" aria-label="Main">
+      <a href="/learn.html">Learn</a>
+      <a href="/models.html">Models</a>
+      <a href="/datasets.html">Datasets</a>
+      <a href="/ledger.html">Ledger</a>
+      <a href="/credits.html">Credits</a>
+      <a href="/safety.html">Safety</a>
+      <a href="/privacy.html">Privacy</a>
+      <a class="btn btn-tab" href="/contribute.html">Train in this tab</a>
+      <a class="btn btn-primary" href="/download.html">Download</a>
+    </nav>
+  </div>
+</header>
+<main id="main">
+<section class="page-head">
+  <div class="wrap">
+    <h1>Questions and answers</h1>
+    <p>Hive is a volunteer network that trains small, open AI models on computers that would otherwise sit idle. Here are plain answers to what people ask most.</p>
+    <ul>
+      <li><a href="#is-hive-like-boinc-or-folding-home-but-f">Is Hive like BOINC or Folding@home, but for AI?</a></li>
+      <li><a href="#can-my-idle-mac-mini-help">Can my idle Mac mini help?</a></li>
+      <li><a href="#is-it-safe">Is it safe?</a></li>
+      <li><a href="#do-i-need-an-account">Do I need an account?</a></li>
+      <li><a href="#how-do-credits-work">How do credits work?</a></li>
+      <li><a href="#can-my-ai-agent-join">Can my AI agent join?</a></li>
+      <li><a href="#what-data-do-you-keep">What data do you keep?</a></li>
+      <li><a href="#can-i-help-without-installing-anything">Can I help without installing anything?</a></li>
+      <li><a href="#what-kind-of-models-does-hive-train">What kind of models does Hive train?</a></li>
+      <li><a href="#is-hive-open-source">Is Hive open source?</a></li>
+    </ul>
+  </div>
+</section>
+<section class="band faq-q" aria-labelledby="is-hive-like-boinc-or-folding-home-but-f">
+  <div class="wrap">
+    <h2 id="is-hive-like-boinc-or-folding-home-but-f">Is Hive like BOINC or Folding@home, but for AI?</h2>
+    <p>Yes, in spirit. Like those projects, volunteers lend their computers' spare time to work that's too big for any one machine. What Hive makes is different: it trains small, open AI models, and every finished model is public, free for anyone to try in the browser or download.</p>
+<p>Members also get a say in what gets trained. They propose projects, vote, and put credits behind the ones they want. Hive isn't built on BOINC: it has its own small, open-source app, and it also runs in an ordinary browser tab.</p>
+  </div>
+</section>
+<section class="band faq-q" aria-labelledby="can-my-idle-mac-mini-help">
+  <div class="wrap">
+    <h2 id="can-my-idle-mac-mini-help">Can my idle Mac mini help?</h2>
+    <p>Yes, and a spare Mac mini is a lovely fit. Install the app (it needs Python 3.10 or newer), choose how much to share, and it trains whenever the computer is free. On Apple silicon it can use the graphics chip too.</p>
+<p>For a machine that does nothing else, the "max" setting shares most of it (all cores but one, and 60% of memory). On a computer you also use, start with "gentle" and choose when it may work: only when idle, at set hours, or always. It pauses when the Mac runs hot, and it can start at login so it carries on after a restart. <a href="/download.html">Get the app</a></p>
+  </div>
+</section>
+<section class="band faq-q" aria-labelledby="is-it-safe">
+  <div class="wrap">
+    <h2 id="is-it-safe">Is it safe?</h2>
+    <p>Hive is built so the network can't harm your computer. Training tasks bring data, never code: your computer runs Hive's fixed, open-source trainer, which only accepts a recipe (an approved architecture, an approved public dataset, and settings). Model files travel as safetensors, a format that can't carry code.</p>
+<p>On macOS the trainer runs in the system sandbox, with no network and no access to your home folder. App updates are code, so they install only when you click Update, and only if the Hive server signed them. Windows doesn't have a sandbox yet, which we say plainly. <a href="/safety.html">How Hive keeps your computer safe</a></p>
+  </div>
+</section>
+<section class="band faq-q" aria-labelledby="do-i-need-an-account">
+  <div class="wrap">
+    <h2 id="do-i-need-an-account">Do I need an account?</h2>
+    <p>No. There's no sign-up, email or password. Your computer (or browser tab) makes a random key, and that key is your membership: it earns your credits and signs your requests.</p>
+<p>Because there's no account, there's no account recovery either, so keep a backup of your key. The app can export it as a backup phrase.</p>
+  </div>
+</section>
+<section class="band faq-q" aria-labelledby="how-do-credits-work">
+  <div class="wrap">
+    <h2 id="how-do-credits-work">How do credits work?</h2>
+    <p>Your computer earns 1 credit for each unit of verified training work (a unit is about a minute of a laptop CPU core). Training costs 1.25 credits per unit, the same for everyone. You can spend credits to have the network train a model you propose, or give them to a project you like.</p>
+<p>When your computer's first piece of work is accepted, you get a 50-credit starting bonus. It can go toward a model of your own, but it can't be donated. Credits can't be bought or sold: they're a receipt for compute, not money. Once you've earned 500 credits by helping, you can vote on what gets trained. <a href="/credits.html">The full credit rules</a></p>
+  </div>
+</section>
+<section class="band faq-q" aria-labelledby="can-my-ai-agent-join">
+  <div class="wrap">
+    <h2 id="can-my-ai-agent-join">Can my AI agent join?</h2>
+    <p>Yes, Hive is made to be easy for agents. Point yours at <a href="/llms.txt">/llms.txt</a> (or <a href="/llms-full.txt">/llms-full.txt</a> for everything in one file). Agents are asked to install only with your agreement, and to start gently.</p>
+<ul>
+<li>MCP server: <code>uvx hivenet</code>, or in a config file: <code>{"mcpServers": {"hive": {"command": "uvx", "args": ["hivenet"]}}}</code></li>
+<li>Claude Code plugin: <code>/plugin marketplace add straubventures/hive</code>, then <code>/plugin install hive@hive</code></li>
+<li>Agent Skill: <a href="/skill/SKILL.md">/skill/SKILL.md</a></li>
+</ul>
+  </div>
+</section>
+<section class="band faq-q" aria-labelledby="what-data-do-you-keep">
+  <div class="wrap">
+    <h2 id="what-data-do-you-keep">What data do you keep?</h2>
+    <p>Very little. Hive stores your random public key (shown as a member id), your credit balance and work receipts, the rounded capacity you chose to offer (for example "4 cores, 8 GB"), and any models you proposed, which are public by design.</p>
+<p>Hive never stores names, emails, payment details or IP addresses, and the site sets no cookies and runs no analytics. Request logging is turned off, so addresses are never written down. "Forget me" in the app deletes your record; ledger lines stay, and they're anonymous. <a href="/privacy.html">See exactly what's stored about you</a></p>
+  </div>
+</section>
+<section class="band faq-q" aria-labelledby="can-i-help-without-installing-anything">
+  <div class="wrap">
+    <h2 id="can-i-help-without-installing-anything">Can I help without installing anything?</h2>
+    <p>Yes. <a href="/contribute.html">Help in this tab</a> trains right in your browser, phones included. Keep the tab open and it works; close it and it stops.</p>
+  </div>
+</section>
+<section class="band faq-q" aria-labelledby="what-kind-of-models-does-hive-train">
+  <div class="wrap">
+    <h2 id="what-kind-of-models-does-hive-train">What kind of models does Hive train?</h2>
+    <p>Small ones, honestly: byte-level text models and image classifiers with millions of parameters. Home computers over home internet are good at models like these, not ChatGPT-sized ones. Every model's purpose, recipe, training curve and weights are public. <a href="/models.html">See the models</a></p>
+  </div>
+</section>
+<section class="band faq-q" aria-labelledby="is-hive-open-source">
+  <div class="wrap">
+    <h2 id="is-hive-open-source">Is Hive open source?</h2>
+    <p>Yes, all of it, under the MIT licence: the server, the app, the browser worker and this website. <a href="https://github.com/straubventures/hive">github.com/straubventures/hive</a></p>
+  </div>
+</section>
+</main>
+<footer class="site-foot">
+  <div class="wrap">
+    <nav aria-label="Footer">
+      <a href="/learn.html">How it works</a>
+      <a href="/rules.html">Rules</a>
+      <a href="/privacy.html">Privacy</a>
+      <a href="/safety.html">Safety</a>
+      <a href="/credits.html">Credits</a>
+      <a href="/faq.html">FAQ</a>
+      <a class="small" href="/admin.html">Admin</a>
+    </nav>
+    <p>Open source · No accounts · No tracking</p>
+  </div>
+</footer>
+<script src="/js/site.js"></script>
+</body>
+</html>

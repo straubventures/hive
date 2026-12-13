@@ -4,7 +4,7 @@ locally). Nothing here ever stores an IP address, name, email or device id."""
 import json, os, threading
 from pathlib import Path
 
-COLLECTIONS = ["workers", "ledger", "datasets", "jobs", "requests", "flags", "meta", "events", "idem", "refs", "leases"]
+COLLECTIONS = ["workers", "ledger", "datasets", "jobs", "requests", "flags", "meta", "events", "idem", "refs", "leases", "incidents"]
 
 
 class Store:
@@ -124,6 +124,13 @@ class LocalBlobs:
         p = self.root / name
         return p.read_bytes() if p.exists() else None
 
+    def list(self, prefix) -> list:
+        d = self.root / prefix
+        return [f"{prefix}/{n}" for n in os.listdir(d)] if d.is_dir() else []
+
+    def delete(self, name):
+        (self.root / name).unlink(missing_ok=True)
+
 
 class GCSBlobs:
     def __init__(self, bucket):
@@ -139,6 +146,15 @@ class GCSBlobs:
             return b.download_as_bytes()
         except Exception:
             return None
+
+    def list(self, prefix) -> list:
+        return [b.name for b in self.bucket.list_blobs(prefix=prefix.rstrip("/") + "/")]
+
+    def delete(self, name):
+        try:
+            self.bucket.blob(name).delete()
+        except Exception:  # already gone
+            pass
 
 
 def from_env():

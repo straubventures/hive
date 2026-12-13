@@ -282,3 +282,28 @@ p.empty, p.note, p.alert, p.ok-msg { max-width: none; }
 /* phones/tablets have no app: hide app links and pushes */
 .is-mobile .desktop-only,.is-mobile .site-nav a[href="/download.html"],.is-mobile a.btn[href="/download.html"]{display:none!important}
 .app-nudge{margin-top:16px}
+
+/* ---------- home: "Start training" hero (owner, 13 Dec: get started right there) ---------- */
+.hero-sub { font-size: 19px; line-height: 1.45; font-weight: 500; max-width: 46ch; margin: 10px 0 0; }
+.hero-start { margin: 24px 0 6px; }
+.hero .btn-start { display: inline-flex; align-items: center; justify-content: center; gap: 12px;
+  min-height: 68px; padding: 0 38px; font-size: 24px; font-weight: 800; letter-spacing: -.01em; border-radius: 12px;
+  border-width: 3px; box-shadow: 0 6px 0 rgba(22, 19, 15, .28); transition: transform .08s ease, box-shadow .08s ease, background .15s ease; }
+.hero .btn-start svg { width: 24px; height: 24px; flex: none; }
+.hero .btn-start:hover { background: var(--honey-ink); color: #fff; transform: translateY(-1px); box-shadow: 0 7px 0 rgba(22, 19, 15, .28); }
+.hero .btn-start:active { transform: translateY(4px); box-shadow: 0 2px 0 rgba(22, 19, 15, .28); }
+.start-note { margin: 12px 0 0; font-size: 15.5px; font-weight: 600; opacity: .85; }
+.hero .hero-more { margin-top: 26px; }
+.hero .hero-actions { margin-top: 14px; }
+@media (max-width: 640px) {
+  .hero { padding: 28px 0 36px; }
+  .hero h1 { font-size: 34px; line-height: 1.12; margin-bottom: 0; }
+  .hero-sub { font-size: 17px; margin-top: 10px; }
+  .hero-start { margin-top: 20px; }
+  .hero .btn-start { display: flex; width: 100%; min-height: 64px; font-size: 22px; padding: 0 20px; }
+  .start-note { text-align: center; font-size: 15px; }
+  .hero .hero-more { font-size: 17px; margin-top: 24px; }
+  .hero .hero-actions .btn { flex: 1 1 auto; }
+  .stats { margin-top: 26px; }
+}
+@media (prefers-reduced-motion: reduce) { .hero .btn-start { transition: none; } .hero .btn-start:hover, .hero .btn-start:active { transform: none; } }

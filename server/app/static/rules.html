@@ -5,6 +5,21 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Content rules · Hive</title>
 <meta name="description" content="What Hive will never train on or for, and how datasets, models and flags are reviewed.">
+<link rel="canonical" href="https://thehivenet.web.app/rules.html">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Hive">
+<meta property="og:title" content="Content rules · Hive">
+<meta property="og:description" content="What Hive will never train on or for, and how datasets, models and flags are reviewed.">
+<meta property="og:url" content="https://thehivenet.web.app/rules.html">
+<meta property="og:image" content="https://thehivenet.web.app/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Hive: lend your idle computer to train open AI models.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Content rules · Hive">
+<meta name="twitter:description" content="What Hive will never train on or for, and how datasets, models and flags are reviewed.">
+<meta name="twitter:image" content="https://thehivenet.web.app/og.png">
+<link rel="alternate" type="text/plain" title="Guide for AI agents" href="/llms.txt">
 <meta name="color-scheme" content="light dark">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 1.6 21 6.8v10.4l-9 5.2-9-5.2V6.8z' fill='%23ffc21a' stroke='%2316130f' stroke-width='2' stroke-linejoin='round'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/css/fonts.css">
@@ -24,7 +39,7 @@
       <a href="/credits.html">Credits</a>
       <a href="/safety.html">Safety</a>
       <a href="/privacy.html">Privacy</a>
-      <a class="btn btn-tab" href="/contribute.html">Help in this tab</a>
+      <a class="btn btn-tab" href="/contribute.html">Train in this tab</a>
       <a class="btn btn-primary" href="/download.html">Download</a>
     </nav>
   </div>
@@ -56,11 +71,11 @@
     <h2 id="review-h">How datasets and models are reviewed</h2>
     <p>Only datasets in the approved catalog can be used. New ones, and every model proposal, pass three gates.</p>
     <div class="grid-3" style="margin-top:20px">
-      <div class="card"><h3>Automated screen</h3><p>Explicit-content and personal-data filters run on the request text and on every data shard. Clear violations are blocked outright; anything doubtful is marked for the reviewer.</p></div>
+      <div class="card"><h3>Automated screen</h3><p>Every data shard is scanned before it's stored: text byte by byte for abuse material, plus a content-moderation check on samples through the whole shard; images one by one with an image safety check. Suspected child-abuse material is never stored and is reported. Anything else doubtful is marked for the reviewer.</p></div>
       <div class="card"><h3>Human review</h3><p>A Hive reviewer reads the source, license and purpose, and approves or rejects with written notes. The decision, the reviewer and the date are published.</p></div>
       <div class="card"><h3>7-day public notice</h3><p>An approved dataset is listed publicly for 7 days before any model can use it, so anyone can object first.</p></div>
     </div>
-    <p style="margin-top:20px">Model proposals state a research purpose and get the same review. The launch catalog: TinyStories, Project Gutenberg public-domain books and MNIST, with Wikipedia text, CIFAR-10 and public-domain code to follow. <a href="/datasets.html">See every dataset and its review record</a>.</p>
+    <p style="margin-top:20px">Model proposals state a research purpose and are checked automatically: the wording, a content-moderation check of the title and purpose, and a short real training run on the dataset. If every check passes, the model starts training right away and the checks are shown on its page. If a check can't finish or raises a doubt, a reviewer decides; if the model can't train or the purpose breaks these rules, it's turned down and the credits go back. The launch catalog: TinyStories, Project Gutenberg public-domain books and MNIST, with Wikipedia text, CIFAR-10 and public-domain code to follow. <a href="/datasets.html">See every dataset and its review record</a>.</p>
   </div>
 </section>
 

@@ -71,7 +71,8 @@ def test_admin_limits():
 
 
 def test_lease_survives_restart():
-    jobs = [j for j in main.store.all("jobs") if j.get("status") == "running"]
+    jobs = [j for j in main.store.all("jobs") if j.get("status") == "running"
+            and (main.store.get("datasets", j["recipe"]["dataset"]) or {}).get("shards")]  # fixtures may have test data only
     if not jobs:  # fresh temp store: make one tiny running job
         import pytest; pytest.skip("no running job in this store")
     j = jobs[0]
