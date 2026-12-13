@@ -16,6 +16,7 @@ Without a browser (for scripts and AI agents; add --json to any of these):
   hive balance                 your credits, and whether you can vote
   hive vote PROJECT_ID         vote (or take back a vote) once you have 500 credits of work
   hive donate PROJECT_ID N     give N credits to a project; it trains first until they're used
+  hive mcp                     run as an MCP server on stdin/stdout (for AI agents)
 
 Guide for agents: https://thehivenet.web.app/llms.txt
 """
@@ -30,6 +31,9 @@ def main():
     if args and args[0] == "detect":
         from .detect import detect
         print(json.dumps(detect(), indent=2)); return
+    if args and args[0] == "mcp":
+        from .mcp_server import main as mcp_main
+        mcp_main(); return
     config.ensure()
     from . import agent_cli
     if args and args[0] in agent_cli.COMMANDS:

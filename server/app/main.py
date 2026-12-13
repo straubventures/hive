@@ -412,18 +412,24 @@ def job_package(jid: str):
     key = (jid, j.get("weights_sha"))
     if key not in _pkg_cache:
         r = j["recipe"]
+        ds = store.get("datasets", r.get("dataset") or "") or {}
+        data_note = (f"Trained on {ds.get('name') or r.get('dataset')}, licensed {ds.get('license') or 'see its page'}"
+                     f"{' (' + ds['source_url'] + ')' if ds.get('source_url') else ''}. That license may also apply to the "
+                     "weights; check it before you redistribute them.")
         card = {"id": jid, "title": j["title"], "purpose": j.get("purpose"), "arch": r["arch"], "config": r["config"],
                 "dataset": r.get("dataset"), "round": j["round"], "status": j["status"],
                 "weights_sha256": j.get("weights_sha"), "val_loss": (j.get("history") or [{}])[-1].get("val_loss"),
                 "labels": job_labels(j), "invert_light_background": "mnist" in (r.get("dataset") or ""),
-                "page": f"{PUBLIC_URL or ''}/model.html?id={jid}", "license": "MIT"}
+                "page": f"{PUBLIC_URL or ''}/model.html?id={jid}", "license": "MIT",
+                "data_license": ds.get("license"), "data_source": ds.get("source_url")}
         how = 'python use.py "Once upon a time"' if r["arch"] == "tiny-gpt" else "python use.py picture.png"
         readme = f"""# {j['title']}
 
 {j.get('purpose') or ''}
 
 Trained by volunteers on the Hive network ({card['page']}).
-Round {j['round']} ({j['status']}). Dataset: {r.get('dataset')}. Free to use under the MIT licence.
+Round {j['round']} ({j['status']}). Hive's code and these weights are offered under the MIT licence.
+{data_note}
 
 ## Run it
 
@@ -436,6 +442,9 @@ Round {j['round']} ({j['status']}). Dataset: {r.get('dataset')}. Free to use und
 - model.json: architecture, settings and labels
 - hive_model.py: the model code (plain PyTorch)
 - use.py: a small script that runs it
+
+hive_model.py and use.py are short, plain Python with no network access; read them before you run them.
+To check the weights, compare their SHA-256 with the one on the model's page.
 
 In your own code:
 
@@ -454,7 +463,7 @@ In your own code:
             z.writestr(base + "hive_model.py", (ROOT.parents[1] / "core" / "hive_core" / "models.py").read_text())
             z.writestr(base + "use.py", (ROOT / "package" / "use.py").read_text())
             z.writestr(base + "README.md", readme)
-            z.writestr(base + "LICENSE", "MIT License. See https://github.com/straubventures/hive/blob/main/LICENSE\n")
+            z.writestr(base + "LICENSE", "MIT License. See https://github.com/straubventures/hive/blob/main/LICENSE\n\n" + data_note + "\n")
         _pkg_cache.clear()  # keep only the newest package in memory
         _pkg_cache[key] = buf.getvalue()
     return Response(_pkg_cache[key], media_type="application/zip", headers={
@@ -650,9 +659,11 @@ async def propose_model(req: Request):
         raise HTTPException(402, f"this model costs {cost} credits; you have {w['credits'] if w else 0}")
     jid = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:40] + "-" + secrets.token_hex(2)
     ledger(pub, -cost, "reserved for model proposal", jid, dedup=f"reserve:{jid}")
-    w = store.get("workers", pub); w["bonus_locked"] = 0; store.put("workers", pub, w)
+    w = store.get("workers", pub)
+    bonus_used = round(min(w.get("bonus_locked", 0), cost), 3)  # only what this model spends stops being locked
+    w["bonus_locked"] = round(w.get("bonus_locked", 0) - bonus_used, 3); store.put("workers", pub, w)
     job = {"id": jid, "title": title, "purpose": purpose, "recipe": r, "status": "review", "kind": "member",
-           "proposer": fingerprint(pub), "proposer_pub": pub, "cost": cost, "escrow": cost, "created": now(),
+           "proposer": fingerprint(pub), "proposer_pub": pub, "cost": cost, "escrow": cost, "created": now(), "bonus_used": bonus_used,
            "screen": scr, "round": 0, "history": []}
     store.put("jobs", jid, job)
     return idem_put(ikey, pub_job(job))
@@ -708,6 +719,7 @@ async def donate(req: Request):
     ledger(pub, -amount, "donation", target, dedup=f"donate:{ikey or secrets.token_hex(8)}")
     j["funding"] = round((j.get("funding") or 0) + amount, 3)
     j["donated"] = round(j.get("donated", 0) + amount, 3)
+    j.setdefault("donors", {})[pub] = round(j.get("donors", {}).get(pub, 0) + amount, 3)
     store.put("jobs", j["id"], j)
     return idem_put(ikey, {"ok": True, "balance": store.get("workers", pub)["credits"], "credits_left": recipes.credits_left(j)})
 
@@ -761,16 +773,32 @@ async def admin_site(req: Request, authorization: str | None = Header(None)):
 
 @app.post("/api/flag")
 async def flag(req: Request):
-    o = await req.json()
+    """Anyone can report something for review. A report counts toward pausing a project only when it's
+    signed by a member with at least VOTE_AFTER_WORK credits of work, one per member."""
+    pub = None
+    if req.headers.get("x-hive-sig"):
+        pub, body = await signed(req)
+        o = json.loads(body)
+    else:
+        o = await req.json()
     target = clean(o.get("target"), 80)
     if not (store.get("jobs", target) or store.get("datasets", target)):
         raise HTTPException(404, "nothing to flag")
+    open_ = [f for f in store.all("flags") if f["target"] == target and f["status"] == "open"]
+    if len(open_) >= 200:
+        return {"ok": True}  # already well reported; reviewers have it
+    w = store.get("workers", pub) if pub else None
+    counts = bool(w and w.get("work_credits", 0) >= recipes.VOTE_AFTER_WORK)
+    voter = sha256(f"flag:{target}:{pub}".encode())[:16] if counts else None
+    if voter and any(f.get("voter") == voter for f in open_):
+        return {"ok": True}
     fid = f"flag-{secrets.token_hex(4)}"
-    store.put("flags", fid, {"id": fid, "target": target, "reason": clean(o.get("reason"), 600), "t": now(), "status": "open"})
+    store.put("flags", fid, {"id": fid, "target": target, "reason": clean(o.get("reason"), 600), "t": now(), "status": "open",
+                             "counts": counts, "voter": voter})
     j = store.get("jobs", target)
-    if j and j["status"] == "running":
-        flags = [f for f in store.all("flags") if f["target"] == target and f["status"] == "open"]
-        if len(flags) >= 3:  # three independent flags pause a job until reviewed
+    if j and j["status"] == "running" and counts:
+        flags = [f for f in open_ if f.get("counts")] + [1]
+        if len(flags) >= 3:  # three members with real work pause a job until reviewed
             j["status"] = "flagged"
             store.put("jobs", target, j)
     return {"ok": True}
@@ -833,6 +861,29 @@ def dataset_preview(did: str, authorization: str | None = Header(None)):
     return out
 
 
+def refund_job(j):
+    """A stopped project gives back what it hasn't spent: donors first, in proportion to what each gave
+    (donations are spent before the proposer's reserve), then the proposer's reserve."""
+    left, given = j.get("funding") or 0, j.get("donated") or 0
+    if left > 0 and given > 0:
+        for pub, amt in (j.get("donors") or {}).items():
+            back = round(left * amt / given, 3)
+            if back > 0:
+                ledger(pub, back, "refund (project stopped)", j["id"], dedup=f"refund-gift:{j['id']}:{pub[:16]}")
+    j["funding"] = 0
+    if j.get("kind") == "member" and j.get("escrow", 0) > 0:
+        ledger(j["proposer_pub"], j["escrow"], "refund", j["id"], dedup=f"refund:{j['id']}")
+        bonus = min(j.get("bonus_used", 0), j["escrow"])
+        if bonus > 0:  # the starting bonus comes back locked, as it went out
+            w = store.get("workers", j["proposer_pub"])
+            if w:
+                w["bonus_locked"] = round(w.get("bonus_locked", 0) + bonus, 3); store.put("workers", j["proposer_pub"], w)
+        j["escrow"] = 0
+
+
+coord.on_done = refund_job
+
+
 @app.post("/api/admin/review")
 async def review(req: Request, authorization: str | None = Header(None)):
     who = admin(authorization)
@@ -856,16 +907,19 @@ async def review(req: Request, authorization: str | None = Header(None)):
             j["status"] = "running"; store.put("jobs", id_, j)
         else:
             j["status"] = "rejected"
-            if j.get("kind") == "member" and j.get("escrow", 0) > 0:
-                ledger(j["proposer_pub"], j["escrow"], "refund", id_, dedup=f"refund:{id_}")
-                j["escrow"] = 0
+            refund_job(j)
             store.put("jobs", id_, j)
         return pub_job(j)
     if kind == "dataset":
         d = store.get("datasets", id_)
         if not d:
             raise HTTPException(404)
-        days = float(o.get("notice_days", 7))
+        try:
+            days = min(90.0, max(0.0, float(o.get("notice_days", 7))))
+        except (TypeError, ValueError):
+            days = 7.0
+        if who != "owner":
+            days = max(days, 7.0)
         d["review"] = rv
         d["status"] = ("approved" if days <= 0 else "notice") if decision == "approve" else "rejected"
         d["notice_until"] = now() + int(days * 86400) if decision == "approve" and days > 0 else None

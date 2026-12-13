@@ -105,7 +105,7 @@
       </div>
       <div>
         <h2>Use it yourself</h2>
-        <p>Every Hive model is free for anyone to download and use, commercially or not (MIT licence).</p>
+        <p>Every Hive model is free for anyone to download and use (MIT licence). The training data has its own licence, named in the download; some ask you to share alike.</p>
         <p><a class="btn btn-primary" href="/api/jobs/${encodeURIComponent(j.id)}/package.zip" download>Download the model</a></p>
         <p class="small mute">A zip with the weights, a short README and a ready-to-run Python script. On a computer with Python:</p>
         <pre><code>pip install torch safetensors pillow
@@ -165,7 +165,7 @@ python use.py ${r.arch === "tiny-gpt" ? '"Once upon a time"' : "picture.png"}</c
   <section class="band band-panel" aria-labelledby="flag-h">
     <div class="wrap">
       <h2 id="flag-h">Flag this model</h2>
-      <p>If this model breaks the <a href="/rules.html">content rules</a>, tell a reviewer. You don't need an account. Three independent flags pause a training model until it's reviewed.</p>
+      <p>If this model breaks the <a href="/rules.html">content rules</a>, tell a reviewer. You don't need an account; every flag reaches a reviewer. Flags from three members who've each done 500 credits of work pause it until then.</p>
       <form id="flag" style="max-width:640px">
         <div class="field"><label for="reason">What's wrong?</label><textarea id="reason" maxlength="600" required></textarea></div>
         <button class="btn btn-danger" type="submit">Send flag</button>

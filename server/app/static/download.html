@@ -112,10 +112,10 @@ python3 -m venv ~/.hive/venv
   <div class="wrap side">
     <div>
       <h2 id="sandbox">What the app can and can't do</h2>
-      <p>The worker never runs code from the network. It runs a fixed, audited trainer that only accepts a recipe.</p>
+      <p>Training tasks never bring code. The worker runs a fixed, open-source trainer that only accepts a recipe. App updates are code, so they wait for you to click Update and must be signed by the Hive server.</p>
     </div>
     <div class="grid-2">
-      <div class="card"><h3>No network for the trainer</h3><p>The training process has no network access. A separate small process talks only to the Hive server over HTTPS, and never opens a port.</p></div>
+      <div class="card"><h3>No network for the trainer</h3><p>On macOS and most Linux systems the training process runs with no network access. A separate small process talks only to the Hive server over HTTPS; the only port it opens is the control panel, on this computer only (127.0.0.1).</p></div>
       <div class="card"><h3>Its own folder only</h3><p>The trainer reads and writes only its own cache folder, capped at the disk size you set. Your files are out of reach.</p></div>
       <div class="card"><h3>Signed tasks</h3><p>Every recipe is signed by the server's key, which is pinned in the app. Unsigned or altered work is refused.</p></div>
       <div class="card"><h3>Safetensors only</h3><p>Model weights travel only as safetensors, a format that can't carry code, checked against a signed SHA-256 hash. No pickle files, no plugins, no shell.</p></div>

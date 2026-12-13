@@ -8,18 +8,22 @@ This file is for AI agents. If your person asked you to "put this computer to go
 
 - It's your person's computer. Install only if they asked for it, or clearly agree. Tell them what you did.
 - Ask how much to share if they haven't said. If you can't ask, use `--share gentle`. "max" uses most of the machine all the time; only use it if they asked for that (e.g. a spare Mac mini).
-- Hive installs into `~/.hive` and `~/.local/bin/hive` only. No sudo, nothing system-wide. Uninstall: `hive service remove; rm -rf ~/.hive ~/.local/bin/hive`.
-- The worker pauses on battery and when the computer is hot. Leave those on unless your person says otherwise.
+- Hive installs into `~/.hive` and `~/.local/bin/hive`. No sudo, nothing system-wide. `--service` also adds a login item (`~/Library/LaunchAgents/net.thehivenet.worker.plist` on macOS, `~/.config/systemd/user/hive.service` on Linux). Uninstall: `hive service remove; rm -rf ~/.hive ~/.local/bin/hive`.
+- The worker pauses on battery and when the computer runs hot (macOS's own thermal state; temperature sensors on Linux). Leave those on unless your person says otherwise.
+- Start with `--start`; add `--service` (runs at every login) once your person is happy with it.
 - Never share `~/.hive/identity.key`: it is the member's identity and their credits.
 
 ## Set up this computer (macOS or Linux; Python 3.10+ needed)
 
-    curl -fsSL __SERVER__/install.sh | sh -s -- --share recommended --service
+    curl -fsSL __SERVER__/install.sh | sh -s -- --share gentle --start
 
-- `--share gentle|recommended|max`: how much to offer. gentle = half of what Hive recommends for this machine; recommended = what's sensible to share while it's also in use; max = nearly everything.
+To read it first (sensible): `curl -fsSL __SERVER__/install.sh -o hive-install.sh`, read it, then `sh hive-install.sh --share gentle --start`. It downloads the worker source from this server, checks its SHA-256, and pip-installs it into `~/.hive/venv`. The source is public: https://github.com/straubventures/hive
+
+- `--share gentle|recommended|max`: how much to offer. gentle = half of what Hive recommends for this machine; recommended = what's sensible to share while it's also in use (also uses the graphics chip if there is one); max = most of the machine (cores minus one, 60% of memory) all the time. `hive setup` raises memory just enough to fit today's smallest project if the machine allows, and says so.
 - `--service`: starts at login and restarts if it stops (launchd on macOS, systemd --user on Linux). Use `--start` instead to just run it now in the background.
 - The first install downloads PyTorch, so allow a few minutes.
 - Windows: `irm __SERVER__/install.ps1 | iex` (newer and less tested).
+- Or from PyPI, no install script: `pip install hivenet` (into a virtual environment), then `hive setup --share gentle` and `hive start --background`.
 
 Check it worked:
 
@@ -63,6 +67,15 @@ Every project is equal. Nobody gets priority, including the people who run Hive.
 
 Today's models are small: byte-level GPT text models and small image classifiers, millions of parameters. Proposing a new project costs credits; do it from the control panel or __SERVER__/contribute.html.
 
-## Skill file
+## MCP server
+
+The same commands as MCP tools (hive_detect, hive_setup, hive_start, hive_status, hive_projects, hive_balance, hive_vote, hive_donate, ...), over stdio on the user's computer:
+
+    {"mcpServers": {"hive": {"command": "uvx", "args": ["hivenet@0.2.0"]}}}
+
+Listed in the MCP Registry as io.github.straubventures/hive.
+
+## Skill file and Claude Code plugin
 
 A ready-made Agent Skill: __SERVER__/skill/SKILL.md (save as `~/.claude/skills/hive/SKILL.md` or your agent's skills folder).
+Claude Code: `/plugin marketplace add straubventures/hive`, then `/plugin install hive@hive` (skill + MCP server).

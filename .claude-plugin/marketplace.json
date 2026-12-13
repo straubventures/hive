@@ -1,0 +1,11 @@
+{
+  "name": "hive",
+  "owner": {"name": "Hive", "url": "https://thehivenet.web.app"},
+  "metadata": {"description": "Hive: put spare computers to work training small open models."},
+  "plugins": [
+    {"name": "hive", "source": "./plugins/hive",
+     "description": "Set up a computer to train open models on the Hive volunteer network, check on it, vote, and download models.",
+     "version": "0.2.0", "homepage": "https://thehivenet.web.app", "license": "MIT",
+     "keywords": ["volunteer computing", "open models", "training"]}
+  ]
+}

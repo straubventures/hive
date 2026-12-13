@@ -1,0 +1,8 @@
+# Smithery: runs Hive's MCP server locally over stdio (it needs the user's own computer).
+startCommand:
+  type: stdio
+  configSchema:
+    type: object
+    properties: {}
+  commandFunction: |-
+    () => ({ command: 'uvx', args: ['hivenet@0.2.0'] })

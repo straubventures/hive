@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hivenet"
+version = "0.2.0"
+description = "Lend your computer's spare time to train small open models, earn credits, vote on what gets made. Works for people and AI agents (CLI with --json, MCP server)."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+keywords = ["distributed training", "volunteer computing", "mcp", "ai agents", "open models"]
+classifiers = ["Programming Language :: Python :: 3", "Operating System :: MacOS", "Operating System :: POSIX :: Linux",
+               "Operating System :: Microsoft :: Windows", "Topic :: Scientific/Engineering :: Artificial Intelligence"]
+dependencies = ["torch>=2.2", "safetensors>=0.4", "numpy>=1.24", "cryptography>=46", "psutil>=5.9", "requests>=2.31"]
+
+[project.urls]
+Homepage = "https://thehivenet.web.app"
+Source = "https://github.com/straubventures/hive"
+"Guide for agents" = "https://thehivenet.web.app/llms.txt"
+
+[project.scripts]
+hive = "hive_worker.__main__:main"
+hive-mcp = "hive_worker.mcp_server:main"
+hivenet = "hive_worker.mcp_server:main"
+
+[tool.setuptools]
+packages = ["hive_core", "hive_worker"]
+
+[tool.setuptools.package-data]
+hive_worker = ["panel.html", "pinned.json"]

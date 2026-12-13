@@ -225,6 +225,8 @@ def service(args):
             return _out({"ok": True}, "--json" in args, "Hive no longer starts at login.")
         return _out({"installed": plist.exists(), "running": running()}, "--json" in args,
                     f"Start at login: {'on' if plist.exists() else 'off'} · running: {running()}")
+    if sys.platform.startswith("win"):
+        sys.exit("start at login isn't automatic on Windows yet: add 'hive --no-open' to Task Scheduler at log on")
     unit = Path.home() / ".config" / "systemd" / "user" / "hive.service"
     if action == "install":
         unit.parent.mkdir(parents=True, exist_ok=True)

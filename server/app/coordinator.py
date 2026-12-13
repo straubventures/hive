@@ -31,6 +31,7 @@ class JobState:
 
 class Coordinator:
     def __init__(self, store, blobs, ledger):
+        self.on_done = None  # called when a job finishes (main.py refunds unspent credits)
         self.s, self.b, self.ledger = store, blobs, ledger
         self.state: dict[str, JobState] = {}
         self.lock = threading.RLock()
@@ -286,6 +287,8 @@ class Coordinator:
         if r >= t["rounds"]:
             job["status"] = "done"
             job["finished"] = int(time.time())
+            if self.on_done:  # unspent credits go back to whoever put them in
+                self.on_done(job)
         job.pop("partial", None)
         self.s.put("jobs", job["id"], job)
         for tid in list(st.leases):

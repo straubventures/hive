@@ -7,6 +7,21 @@ from hive_core import signing
 from hive_core.signing import sha256
 from . import config, guard
 
+_unshare_ok = None
+
+
+def linux_no_network() -> bool:
+    """Whether this Linux lets an ordinary user give the trainer its own empty network (user namespaces)."""
+    global _unshare_ok
+    if _unshare_ok is None:
+        try:
+            _unshare_ok = bool(shutil.which("unshare")) and subprocess.run(
+                ["unshare", "--user", "--map-root-user", "--net", "true"], capture_output=True, timeout=5).returncode == 0
+        except Exception:
+            _unshare_ok = False
+    return _unshare_ok
+
+
 SANDBOX = """(version 1)
 (allow default)
 (deny network*)
@@ -135,6 +150,8 @@ class Worker:
                                       py=Path(sys.prefix).resolve(), code=code)
                 prof += f'(allow file-read* (subpath "{core}") (subpath "{Path(sys.base_prefix).resolve()}"))\n'
                 cmd = ["sandbox-exec", "-p", prof] + cmd
+            elif platform.system() == "Linux" and linux_no_network():
+                cmd = ["unshare", "--user", "--map-root-user", "--net"] + cmd  # own empty network: no internet
             self.set("training", task["title"])
             self.log(f"training {task['title']} · round {task['round']}")
             self.proc = subprocess.Popen(cmd, env=env, cwd=d, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -187,10 +204,12 @@ class Worker:
 
     def suspend(self, on):
         if self.proc:
-            sig = signal.SIGSTOP if on else signal.SIGCONT
             try:
                 for p in [psutil.Process(self.proc.pid)] + psutil.Process(self.proc.pid).children(recursive=True):
-                    p.send_signal(sig)
+                    if hasattr(signal, "SIGSTOP"):
+                        p.send_signal(signal.SIGSTOP if on else signal.SIGCONT)
+                    else:  # Windows has no stop signal
+                        p.suspend() if on else p.resume()
             except psutil.Error:
                 pass
         self.paused = on

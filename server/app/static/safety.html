@@ -33,7 +33,7 @@
 <section class="page-head">
   <div class="wrap">
     <h1>The network can never harm your computer</h1>
-    <p>Guarantees enforced by design, not by policy. Your computer receives data, never code. It runs a fixed, open-source trainer that only accepts a recipe: which approved architecture, which approved public dataset, which settings.</p>
+    <p>Guarantees enforced by design, not by policy. Training tasks bring data, never code. It runs a fixed, open-source trainer that only accepts a recipe: which approved architecture, which approved public dataset, which settings.</p>
   </div>
 </section>
 
@@ -44,9 +44,9 @@
       <table>
         <thead><tr><th>Risk</th><th>How it's prevented</th></tr></thead>
         <tbody>
-          <tr><td>Running malicious code</td><td>The network sends data, never code. Recipes are JSON checked against a strict schema; architectures come from a short catalog built into the open-source worker. No pickle files, no plugins, no shell.</td></tr>
+          <tr><td>Running malicious code</td><td>Training tasks are data, never code. App updates are code: they install only when you click Update, and only if signed by the Hive server. Recipes are JSON checked against a strict schema; architectures come from a short catalog built into the open-source worker. No pickle files, no plugins, no shell.</td></tr>
           <tr><td>Poisoned model files</td><td>Weights travel only as safetensors, a format that can't carry code, checked against a SHA-256 hash the server signed.</td></tr>
-          <tr><td>Touching your files</td><td>The trainer reads and writes only its own cache folder, with a disk cap you set, and has no network access. Optional Docker mode adds an OS-level sandbox with no access to your home folder.</td></tr>
+          <tr><td>Touching your files</td><td>On macOS the trainer runs in the system sandbox: no network, no reading your home folder, writing only to its own task folder. On Linux it gets its own empty network where the system allows it. On Windows there's no sandbox yet; the trainer still only runs Hive's own open-source code.</td></tr>
           <tr><td>Slowing your computer</td><td>Hard caps on threads, memory and GPU share. Pauses within seconds when you use the machine, on battery, or when the CPU runs hot. One-click stop, always.</td></tr>
           <tr><td>Network abuse</td><td>The worker only talks to the Hive server over HTTPS. It never opens a port or accepts incoming connections.</td></tr>
           <tr><td>Impostor server</td><td>Every recipe is signed by the server's key, which is pinned in the worker. Unsigned work is refused.</td></tr>

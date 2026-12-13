@@ -130,3 +130,9 @@ def test_agent_guides():
     s = c.get("/skill/SKILL.md").text
     assert s.startswith("---\nname: hive\n") and "__SERVER__" not in s
     assert "--service" in c.get("/install.sh").text
+
+
+def test_plugin_skill_matches_served_skill():
+    root = Path(__file__).resolve().parents[1]
+    served = (root / "server/app/agents/SKILL.md").read_text().replace("__SERVER__", "https://thehivenet.web.app")
+    assert (root / "plugins/hive/skills/hive/SKILL.md").read_text() == served
