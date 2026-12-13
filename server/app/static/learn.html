@@ -108,7 +108,7 @@ footer{font-size:14px}
 </header>
 
 <nav class="scroll" aria-label="Sections">
-  <a href="#split">Where computers go</a><a href="#output">What you get</a><a href="#value">What's worth training</a><a href="#ideas">Ideas</a><a href="#checklist">Checklist</a><a href="#examples">Examples</a><a href="#grow">Start tiny</a><a href="#limits">Limits today</a>
+  <a href="#split">Where computers go</a><a href="#combine">Combining work</a><a href="#output">What you get</a><a href="#value">What's worth training</a><a href="#ideas">Ideas</a><a href="#checklist">Checklist</a><a href="#examples">Examples</a><a href="#grow">Start tiny</a><a href="#limits">Limits today</a>
 </nav>
 
 <section class="band panel" id="split">
@@ -139,6 +139,23 @@ footer{font-size:14px}
       </div>
       <div id="sim"></div>
       <p class="small mute" id="simnote"></p>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="combine">
+  <div class="wrap">
+    <h2>How many computers' work becomes one model</h2>
+    <p>Each computer trains its own copy of the model on its own small piece of data for a few minutes, then sends back only what changed. At the end of each round, Hive combines everyone's changes into one step forward. Here's how that's kept fair and safe.</p>
+    <div class="grid g3">
+      <div class="card"><span class="tag">Picking the step</span><h3>The best of three, checked every round</h3><p>Hive tries a few ways of applying the combined change (a plain average, a bolder step that keeps some momentum from earlier rounds, and a gentler half step) and keeps whichever does best on a small check set. So training speeds up when things go well and eases off when they don't.</p></div>
+      <div class="card"><span class="tag">Against cheaters</span><h3>Extremes are trimmed off</h3><p>No single update can push harder than twice what's typical that round. With five or more updates, Hive also sets aside the most extreme fifth at each end, number by number, before averaging. One bad or broken update simply can't drag the model far, and computers whose updates keep getting cut back stop counting as reliable.</p></div>
+      <div class="card"><span class="tag">Fair scoring</span><h3>Hidden test data that rotates</h3><p>Every round, the model is also scored on a fresh sample of test data it never trained on, picked by a secret seed. During the round only a fingerprint of that seed is public, so nobody can tune an update to it. Once the round closes the seed is published, and anyone can redraw the same sample and check the score.</p></div>
+    </div>
+    <div class="grid g3" style="margin-top:18px">
+      <div class="card"><span class="tag">Smaller uploads</span><h3>Changes are packed tight</h3><p>Updates are sent as small whole numbers (int8) with a scale for each block of 256 values: about half the size the app used to send, a quarter of full precision. The tiny bit lost in rounding is carried into your next update, so nothing is thrown away over time. Old apps still send the old format, and that still works.</p></div>
+      <div class="card"><span class="tag">Faster downloads</span><h3>Fetched once, kept by fingerprint</h3><p>Model weights and data pieces are named by their SHA-256 fingerprint. Your computer keeps a small cache (the app up to 2 GB, a tab up to 256 MB, less on phones), checks every file against its fingerprint, and skips the download when it already has the piece. Repeats can also come from a nearby cache instead of Hive's server.</p></div>
+      <div class="card"><span class="tag">Check it yourself</span><h3>A ledger nobody can quietly edit</h3><p>Every credit movement is a line in a public ledger, and each line carries the fingerprint of the one before it, so changing any past line breaks every line after it. The newest line is signed with Hive's key. Run <code style="overflow-wrap:anywhere">python tools/verify_ledger.py https://thehivenet.web.app</code> from a copy of the code to walk the whole chain and check the signature on your own computer.</p></div>
     </div>
   </div>
 </section>
@@ -246,7 +263,7 @@ footer{font-size:14px}
       <li><strong>Two model types today:</strong> a small text model that reads and writes one byte at a time, and a small image classifier. Adding a new type means a new worker release that volunteers choose to install; a recipe can never contain code.</li>
       <li><strong>Small models:</strong> millions of parameters. Good for focused jobs, not for open-ended conversation.</li>
       <li><strong>One dataset per model</strong> for now (mixes are planned).</li>
-      <li><strong>Slow and steady:</strong> volunteer computers come and go, so training takes longer than in a data centre. Rounds are checked, so a missing computer only delays, never breaks.</li>
+      <li><strong>Slow and steady:</strong> volunteer computers come and go, so training takes longer than in a data centre. Rounds are checked and combined robustly, so a missing or misbehaving computer only delays, never breaks.</li>
       <li><strong>Sound and other inputs</strong> work only once turned into images (for example a spectrogram) by the dataset's cleaning step.</li>
     </ul>
   </div>

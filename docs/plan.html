@@ -46,7 +46,7 @@ ul{margin:0;padding-left:20px}li{margin:0 0 6px}
 <div>
 <h1>Hive: lend idle compute, earn credits, train open research models</h1>
 <p class="lede">The worker never runs code from the network. It runs a fixed, audited trainer that only accepts a recipe (which approved architecture, which approved public dataset, which settings). That one rule is what makes the safety promise keepable.</p>
-<p class="mute">Working name "Hive". Living plan, updated as the build moves. Last update 12 Dec 2026, afternoon.</p>
+<p class="mute">Working name "Hive". Living plan, updated as the build moves. Last update 12 Dec 2026, night.</p>
 </div>
 <div class="diagram">
 <svg viewBox="0 0 520 300" width="100%" role="img" aria-label="Diagram: website and coordinator in the cloud hand out recipes and data shards to volunteer computers, which send back weight updates">
@@ -200,14 +200,17 @@ ul{margin:0;padding-left:20px}li{margin:0 0 6px}
 
 <section id="cheating"><div><h2>Why cheating doesn't pay</h2><p>Nobody can stop a person editing the open-source worker on their own computer. The design makes every way of faking work either caught, unprofitable, or both.</p></div>
 <div>
-<p><b>What a cheater wants:</b> credits without doing the training. <b>What credits buy:</b> only training time for a model that has passed human review, trains in public on an approved dataset, and is published for everyone. They can't be sold, cashed out or moved to someone else's model, so even a successful cheat wins very little.</p>
+<p><b>What a cheater wants:</b> credits without doing the training. <b>What credits buy:</b> only training time for a model that has passed review (automated checks, then admins when anything is unclear), trains in public on an approved dataset, and is published for everyone. They can't be sold, cashed out or moved to someone else's model, so even a successful cheat wins very little.</p>
 <h3 style="margin-top:18px">Every update is checked before it pays</h3>
 <table class="stack"><thead><tr><th>Cheat</th><th>What the server sees</th><th>Result</th></tr></thead><tbody>
-<tr><td>Send random numbers instead of training</td><td>The model gets worse on held-out text it never sent anyone</td><td>Rejected, 0 credits</td></tr>
+<tr><td>Send random numbers instead of training</td><td>The model gets worse on test data it never trained on</td><td>Rejected, 0 credits</td></tr>
 <tr><td>Send a tiny "do nothing" change</td><td>The change is far smaller than real training at those settings always produces</td><td>Rejected, 0 credits</td></tr>
 <tr><td>Claim it did more work than it did</td><td>Nothing to claim: the server computes the credit amount from the recipe, never from the worker's report</td><td>Can't be inflated</td></tr>
 <tr><td>Send a corrupt or oversized file</td><td>Not valid safetensors, wrong shapes, NaN values, or a change too large to be real</td><td>Rejected, 0 credits</td></tr>
 <tr><td>Submit someone else's task</td><td>Tasks are bound to the key that leased them</td><td>Refused</td></tr>
+<tr><td>Tune a fake update to pass the check</td><td>Each round also scores on a hidden, rotating sample of test data picked by a secret seed; only a commitment to the seed is public until the round closes, then the seed is published so anyone can re-check</td><td>Nothing fixed to aim at</td></tr>
+<tr><td>Slip in an update that pulls the model off course</td><td>Every update is clipped to twice the round's typical size, and with 5+ updates the most extreme 20% at each end is trimmed, number by number, before averaging</td><td>Can't drag the model far; keys clipped often lose reliability</td></tr>
+<tr><td>Rewrite the credit history</td><td>The ledger is hash-chained (each line holds the hash of the one before) and the newest line is signed; anyone can run <code>tools/verify_ledger.py</code></td><td>Any edit is visible</td></tr>
 <tr><td>Keep trying anyway</td><td>Most recent updates rejected</td><td>Key gets no work for 6 hours</td></tr>
 <tr><td>Make many keys to farm the 50-credit bonus</td><td>Each key must do a real accepted task first, and the bonus can only fund that key's own model, never be donated or pooled</td><td>Many tiny balances that can't be combined</td></tr>
 </tbody></table>
@@ -222,7 +225,7 @@ ul{margin:0;padding-left:20px}li{margin:0 0 6px}
 <p>No system can prove a volunteer didn't tamper with their own copy of the worker; verification makes cheating pointless rather than impossible (see <a href="#cheating">why cheating doesn't pay</a>).</p>
 </div></section>
 
-<section id="build"><div><h2>Build status</h2><p>Being built now. This list updates as pieces land.</p></div>
+<section id="build"><div><h2>Build status</h2><p>Being built now. This list updates as pieces land. The last rows are what's next.</p></div>
 <div>
 <table class="stack"><thead><tr><th>Piece</th><th>Built with</th><th>Status</th></tr></thead><tbody>
 <tr><td>Plan (this page)</td><td></td><td><span class="pill done">Done</span></td></tr>
@@ -232,7 +235,18 @@ ul{margin:0;padding-left:20px}li{margin:0 0 6px}
 <tr><td>Recipe catalog: tiny GPT, CNN image classifier</td><td>Built into worker</td><td><span class="pill done">Done</span></td></tr><tr><td>Launch datasets: TinyStories, 16 Gutenberg novels, MNIST</td><td>Hashed shards, screened</td><td><span class="pill done">Done</span></td></tr>
 <tr><td>Invite bonus: 100 credits each when an invited friend has helped ~1 hour (cap 10)</td><td>Server + tab page + app</td><td><span class="pill done">Working locally</span></td></tr><tr><td>Verification (held-out loss check) and credit payouts</td><td>Server</td><td><span class="pill done">Working locally</span></td></tr>
 <tr><td>Economics: 1.25× spend price, 10% operations reserve, neutral scheduling, voting, donations to projects</td><td>Server</td><td><span class="pill done">Working locally</span></td></tr><tr><td>Post-quantum identities: ML-DSA-65 + Ed25519 hybrid, both must verify</td><td>App and browser, tested across both</td><td><span class="pill done">Done</span></td></tr><tr><td>Deploy: Cloud Run + Firebase Hosting</td><td>Project hive-volunteer; Firestore + Cloud Storage; request logs dropped (no IPs)</td><td><span class="pill done">Live</span></td></tr><tr><td>Open-source repo</td><td><a href="https://github.com/straubventures/hive">github.com/straubventures/hive</a></td><td><span class="pill done">Public</span></td></tr><tr><td>Dataset upload (owner) and dataset suggestions (members)</td><td>Upload is cleaned, sharded and screened, then approved with a public notice. Suggestions are a link only, from members who have helped, max 3 open each, then reviewed</td><td><span class="pill done">Built</span></td></tr>
-<tr><td>End-to-end test: 3 workers train TinyStories GPT</td><td>Local + live</td><td><span class="pill next">Next</span></td></tr>
+<tr><td>End-to-end test: several workers train TinyStories GPT</td><td>Local + live</td><td><span class="pill done">Done</span></td></tr>
+<tr><td>Combining work: adaptive outer step (average, Nesterov or half step, picked by a check batch), clipped trimmed-mean merge against bad updates</td><td>core/hive_core/merge.py; tools/sim_training.py reproduces the numbers</td><td><span class="pill done">Built</span></td></tr>
+<tr><td>Hidden rotating test data: secret seed per round, committed during it, revealed after</td><td>Server; /api/jobs/{id}/validation</td><td><span class="pill done">Built</span></td></tr>
+<tr><td>Smaller uploads: int8 changes with block scales and error feedback (about half the old size)</td><td>core/hive_core/delta_codec.py; old formats still accepted</td><td><span class="pill done">Built</span></td></tr>
+<tr><td>Downloads by fingerprint: /blobs/&lt;sha256&gt;, verified and cached on each computer and at the CDN</td><td>App cache up to 2 GB, tab up to 256 MB</td><td><span class="pill done">Built</span></td></tr>
+<tr><td>Verifiable ledger: hash-chained, signed head, 64-bit member fingerprints</td><td>/api/ledger/head; tools/verify_ledger.py</td><td><span class="pill done">Built</span></td></tr>
+<tr><td>Automated project checks and dataset screening, including illicit-material scanning (refused, never stored, flagged to the owner)</td><td>Word rules, Cloud Natural Language, Cloud Vision, smoke test</td><td><span class="pill done">Built</span></td></tr>
+<tr><td>Owner text alerts with signed /approve pages (approve needs the owner's authenticator code)</td><td>Twilio; code built</td><td><span class="pill next">Waiting on Twilio secrets</span></td></tr>
+<tr><td>Faster tab start and automatic restart after a hiccup</td><td>Browser worker</td><td><span class="pill done">Built</span></td></tr>
+<tr><td>Capacity and load test: how many computers one server handles</td><td>Load-test tooling</td><td><span class="pill now">In progress</span></td></tr>
+<tr><td>Signed download links straight from Cloud Storage (skip the server, no 32 MB cap)</td><td>Code built, off by default</td><td><span class="pill next">Waiting on owner cloud setup (signing permission, bucket CORS)</span></td></tr>
+<tr><td>Quarantine bucket for flagged uploads, NCMEC electronic service provider registration, known-image hash matching (PhotoDNA, CSAI Match or Safer)</td><td>Hook in place (safety.hash_match)</td><td><span class="pill next">Waiting on a lawyer</span></td></tr>
 </tbody></table>
 </div></section>
 

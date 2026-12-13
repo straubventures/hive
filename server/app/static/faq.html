@@ -105,6 +105,38 @@
   },
   {
    "@type": "Question",
+   "name": "Can a cheater wreck a model?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "No. Every update is checked before it counts, and no single update can push harder than twice what's typical that round. With five or more computers in a round, Hive also sets aside the most extreme fifth of the numbers at each end before averaging, so one broken or dishonest update can't drag the model off course. Each round the model is also scored on hidden test data it never trained on, picked by a secret seed that's published once the round closes. Nobody can tune an update to a test they can't see, and anyone can re-check the score afterwards. How work gets combined"
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "How much data does my computer upload?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Not much. Your computer sends back only what changed in the model, packed as small whole numbers (int8): about a quarter of the size of full precision, and half of what the app sent before. For today's small models that's usually a few megabytes per piece of work. Downloads are kept small too. Model weights and data pieces are named by their fingerprint and cached on your computer (the app keeps up to 2 GB, a tab up to 256 MB, less on phones), so a piece you already have isn't downloaded again."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "How do I know credits aren't being faked?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "You can check it yourself. Every credit movement is a public, anonymous line in the ledger, and each line carries the fingerprint of the one before it, so changing any past line would break every line after it. The newest line is signed with Hive's key. From a copy of the code, run python tools/verify_ledger.py https://thehivenet.web.app. It walks the whole chain from the first line, recomputes every fingerprint and checks the signature, all on your own computer. The signed newest line"
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "Who decides which projects can train?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Most projects start on their own. When someone proposes a model, automated checks read its title and purpose, make sure its dataset is approved, and run a tiny test to confirm the recipe trains. If all is well it starts; if anything is unclear, it goes to the admins to look at. Datasets are checked before any computer sees them, and anything that breaks the content rules is refused. Members then decide with votes and credits which approved projects get more computer time. The content rules"
+   }
+  },
+  {
+   "@type": "Question",
    "name": "Is Hive open source?",
    "acceptedAnswer": {
     "@type": "Answer",
@@ -149,6 +181,10 @@
       <li><a href="#what-data-do-you-keep">What data do you keep?</a></li>
       <li><a href="#can-i-help-without-installing-anything">Can I help without installing anything?</a></li>
       <li><a href="#what-kind-of-models-does-hive-train">What kind of models does Hive train?</a></li>
+      <li><a href="#can-a-cheater-wreck-a-model">Can a cheater wreck a model?</a></li>
+      <li><a href="#how-much-data-does-my-computer-upload">How much data does my computer upload?</a></li>
+      <li><a href="#how-do-i-know-credits-arent-being-faked">How do I know credits aren't being faked?</a></li>
+      <li><a href="#who-decides-which-projects-can-train">Who decides which projects can train?</a></li>
       <li><a href="#is-hive-open-source">Is Hive open source?</a></li>
     </ul>
   </div>
@@ -216,6 +252,34 @@
   <div class="wrap">
     <h2 id="what-kind-of-models-does-hive-train">What kind of models does Hive train?</h2>
     <p>Small ones, honestly: byte-level text models and image classifiers with millions of parameters. Home computers over home internet are good at models like these, not ChatGPT-sized ones. Every model's purpose, recipe, training curve and weights are public. <a href="/models.html">See the models</a></p>
+  </div>
+</section>
+<section class="band faq-q" aria-labelledby="can-a-cheater-wreck-a-model">
+  <div class="wrap">
+    <h2 id="can-a-cheater-wreck-a-model">Can a cheater wreck a model?</h2>
+    <p>No. Every update is checked before it counts, and no single update can push harder than twice what's typical that round. With five or more computers in a round, Hive also sets aside the most extreme fifth of the numbers at each end before averaging, so one broken or dishonest update can't drag the model off course.</p>
+<p>Each round the model is also scored on hidden test data it never trained on, picked by a secret seed that's published once the round closes. Nobody can tune an update to a test they can't see, and anyone can re-check the score afterwards. <a href="/learn.html#combine">How work gets combined</a></p>
+  </div>
+</section>
+<section class="band faq-q" aria-labelledby="how-much-data-does-my-computer-upload">
+  <div class="wrap">
+    <h2 id="how-much-data-does-my-computer-upload">How much data does my computer upload?</h2>
+    <p>Not much. Your computer sends back only what changed in the model, packed as small whole numbers (int8): about a quarter of the size of full precision, and half of what the app sent before. For today's small models that's usually a few megabytes per piece of work.</p>
+<p>Downloads are kept small too. Model weights and data pieces are named by their fingerprint and cached on your computer (the app keeps up to 2 GB, a tab up to 256 MB, less on phones), so a piece you already have isn't downloaded again.</p>
+  </div>
+</section>
+<section class="band faq-q" aria-labelledby="how-do-i-know-credits-arent-being-faked">
+  <div class="wrap">
+    <h2 id="how-do-i-know-credits-arent-being-faked">How do I know credits aren't being faked?</h2>
+    <p>You can check it yourself. Every credit movement is a public, anonymous line in the ledger, and each line carries the fingerprint of the one before it, so changing any past line would break every line after it. The newest line is signed with Hive's key.</p>
+<p>From a copy of the code, run <code>python tools/verify_ledger.py https://thehivenet.web.app</code>. It walks the whole chain from the first line, recomputes every fingerprint and checks the signature, all on your own computer. <a href="/api/ledger/head">The signed newest line</a></p>
+  </div>
+</section>
+<section class="band faq-q" aria-labelledby="who-decides-which-projects-can-train">
+  <div class="wrap">
+    <h2 id="who-decides-which-projects-can-train">Who decides which projects can train?</h2>
+    <p>Most projects start on their own. When someone proposes a model, automated checks read its title and purpose, make sure its dataset is approved, and run a tiny test to confirm the recipe trains. If all is well it starts; if anything is unclear, it goes to the admins to look at.</p>
+<p>Datasets are checked before any computer sees them, and anything that breaks the content rules is refused. Members then decide with votes and credits which approved projects get more computer time. <a href="/rules.html">The content rules</a></p>
   </div>
 </section>
 <section class="band faq-q" aria-labelledby="is-hive-open-source">
