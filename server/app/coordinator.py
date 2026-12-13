@@ -6,11 +6,12 @@ against a held-out batch, pays credits for accepted work, keeps each accepted
 update (as uploaded, int8 or float16), and when enough updates arrive merges them
 with a Byzantine-robust average and an outer optimiser step (hive_core.merge) to
 produce the next round's weights."""
-import hashlib, hmac, logging, math, os, re, secrets, threading, time
+import contextlib, hashlib, hmac, logging, math, os, re, secrets, threading, time
 from concurrent.futures import ThreadPoolExecutor
 import torch
 from hive_core import models, recipes, weights, data, merge as merging, delta_codec
 from hive_core.signing import sha256
+from .store import Replaced
 
 LEASE_S = 20 * 60
 ROUND_TIMEOUT_S = 25 * 60
@@ -30,6 +31,9 @@ SKIP_ROUND = "This round finished before your piece arrived. No penalty — grab
 SKIP_EXPIRED = "Your piece's time ran out before it arrived. No penalty — grabbing a fresh piece."
 SKIP_PAUSED = "This project was paused before your piece arrived. No penalty — grabbing a piece from another project."
 SKIPS = (SKIP_ROUND, SKIP_EXPIRED, SKIP_PAUSED)
+# One answer for both loss checks (the public test batch and the hidden per-round sample): saying
+# which one failed, or giving numbers, would let someone probe the hidden sample.
+REJECT_WORSE = "the model didn't improve on test data it never trained on"
 
 # Accepted pieces per member and project live in sharded docs ("contrib/<job>--<nn>": {member
 # prefix: count}), not in the job doc, which would pass Firestore's 1 MiB limit at ~20k members.
@@ -141,6 +145,19 @@ class Coordinator:
     def blob(self, name):
         return self.b.get(name)
 
+    def _must_lead(self):
+        """Raise (store.Replaced) unless this copy of the server is the one that writes. Checked
+        (meta/leader read at most 2 s ago) before every merge, round file and ledger line, so a copy
+        being replaced in a deploy never merges on a stale round or writes over r{N}."""
+        check = getattr(self.s, "ensure_leader", None)
+        if check:
+            check()
+
+    def _leading(self):
+        """store.leading(): the writes inside happen whole, and only from the copy that leads."""
+        lead = getattr(self.s, "leading", None)
+        return lead() if lead else contextlib.nullcontext()
+
     def dataset(self, job):
         return self.s.get("datasets", job["recipe"]["dataset"])
 
@@ -247,11 +264,12 @@ class Coordinator:
         m.eval()
         vl = self.val_loss(m, job)  # first, so a dataset without test data fails before anything changes
         name = f"jobs/{job['id']}/r0.safetensors"
-        self.b.put(name, raw)
-        job.update(status="running", round=0, weights_blob=name, weights_sha=sha256(raw), started=int(time.time()),
-                   momentum_blob=None, cursor=0, history=[], samples=[])
-        job["history"].append({"round": 0, "val_loss": round(vl, 4), "updates": 0, "t": int(time.time())})
-        self.s.put("jobs", job["id"], job)
+        with self._leading():
+            self.b.put(name, raw)
+            job.update(status="running", round=0, weights_blob=name, weights_sha=sha256(raw), started=int(time.time()),
+                       momentum_blob=None, cursor=0, history=[], samples=[])
+            job["history"].append({"round": 0, "val_loss": round(vl, 4), "updates": 0, "t": int(time.time())})
+            self.s.put("jobs", job["id"], job)
 
     def pick_job(self, ram_mb, exclude=(), archs=None, info=None):
         """Every project is treated the same; there are no special ones. Order:
@@ -377,12 +395,13 @@ class Coordinator:
         try:
             # Each update is kept on its own (as uploaded, so compact) for the robust merge.
             ub = f"jobs/{job['id']}/upd/r{rnd}-{tid}.safetensors"
-            self.b.put(ub, raw)
-            with self.job_lock(job["id"]):
-                st.checking -= 1; released = True
-                closed = job["round"] != rnd or job["status"] != "running" or self.state.get(job["id"]) is not st
-                if not closed:
-                    return self._accept(job, st, tid, pub, ub, dn, v_base, v_new)
+            with self._leading():  # a copy being replaced neither stores nor credits it (the client retries)
+                self.b.put(ub, raw)
+                with self.job_lock(job["id"]):
+                    st.checking -= 1; released = True
+                    closed = job["round"] != rnd or job["status"] != "running" or self.state.get(job["id"]) is not st
+                    if not closed:
+                        return self._accept(job, st, tid, pub, ub, dn, v_base, v_new)
         finally:
             if not released:
                 self._release_check(job, st)
@@ -464,7 +483,8 @@ class Coordinator:
             st.checking -= 1
 
     def _accept(self, job, st, tid, pub, ub, dn, v_base, v_new):
-        """Record an accepted update (caller holds the job lock)."""
+        """Record an accepted update (caller holds the job lock and is inside _leading())."""
+        self._must_lead()  # before anything changes: a replaced copy must not credit or count it
         job["norms"] = (job.get("norms", []) + [round(dn, 5)])[-25:]
         st.updates.append({"blob": ub, "pub": pub, "norm": round(dn, 6)})
         st.count += 1
@@ -483,7 +503,10 @@ class Coordinator:
         job["accepted"] = job.get("accepted", 0) + 1
         self.count_contribution(job, pub[:16])
         self.s.put("jobs", job["id"], job)
-        self.maybe_close(job)
+        try:
+            self.maybe_close(job)
+        except Replaced:  # replaced mid-way: the piece is recorded; the new copy merges the round
+            pass
         how = "got better" if v_new < v_base else "held steady"
         return True, f"accepted: the model {how} on test data it never trained on (error {v_base:.3f} → {v_new:.3f}; lower is better)", credits
 
@@ -560,10 +583,10 @@ class Coordinator:
         v_new = self.val_loss(trial, job)
         v_base = val[1]
         if not v_new <= v_base * 1.03 + 0.12:  # slack: one fresh-Adam local run wobbles a nearly-converged model a little
-            return f"the model got worse on test data it never trained on (error {v_base:.3f} → {v_new:.3f}; lower is better)"
+            return REJECT_WORSE
         s_base, s_new = self.secret_val(base, trial, job, rnd, st)
-        if not s_new <= s_base * 1.03 + 0.12:  # same slack rule; numbers stay private so the hidden sample can't be probed
-            return "the model got worse on hidden test examples it never trained on (they change every round)"
+        if not s_new <= s_base * 1.03 + 0.12:  # same slack rule
+            return REJECT_WORSE  # same words as the public check, so nobody can tell which one failed
         return dn, v_base, v_new
 
     def _pool(self):
@@ -610,11 +633,13 @@ class Coordinator:
             log.warning("pruning old rounds of %s failed: %s", job_id, e)
 
     def merge(self, job):
-        with self.job_lock(job["id"]):  # only this project waits; others keep leasing and recording
+        # a merge (round file, momentum, job doc) happens whole, and only on the copy that leads
+        with self._leading(), self.job_lock(job["id"]):  # only this project waits; others keep leasing and recording
             self._merge(job)
 
     @torch.no_grad()
     def _merge(self, job):
+        self._must_lead()
         st = self.st(job["id"])
         t = job["recipe"]["train"]
         base = self.base_model(job)
@@ -644,6 +669,7 @@ class Coordinator:
         model.eval()
         raw = weights.dump(model)
         name = f"jobs/{job['id']}/r{r}.safetensors"
+        self._must_lead()  # again right before r{N}: the merge itself takes a while
         self.b.put(name, raw)
         self.b.put(f"jobs/{job['id']}/momentum.safetensors", weights.dump(new_mom))
         job.update(round=r, weights_blob=name, weights_sha=sha256(raw), momentum_blob=f"jobs/{job['id']}/momentum.safetensors")

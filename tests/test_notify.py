@@ -226,3 +226,20 @@ def test_image_dataset_shows_only_safesearch_passed_thumbnails(monkeypatch, text
         s["scan_ok"] = False  # as if SafeSearch never passed them
     main.store.put("datasets", "notify-img", d)
     assert "data:image" not in c.get(f"/approve/dataset/{id_}?t={t}").text
+
+
+def test_notify_markers_expire_after_30_days(monkeypatch, texts):
+    assert notify.send_once("item:expiry", "Hive: test item", wait=True)
+    assert not notify.send_once("item:expiry", "Hive: test item")  # once per item
+    import hashlib
+    mk = "notify-" + hashlib.sha256(b"item:expiry").hexdigest()[:32]
+    notify.expire_markers()
+    assert main.store.get("meta", mk)  # a fresh marker stays
+    old = dict(main.store.get("meta", mk)); old["at"] = int(time.time() - 31 * 86400)
+    main.store.put("meta", mk, old)
+    assert notify.expire_markers() >= 1
+    assert main.store.get("meta", mk) is None and main.store.get("meta", "notify-rate")  # the rate record stays
+    # an expired marker that the tick hasn't removed yet doesn't block a new text either
+    main.store.put("meta", mk, old)
+    assert notify.send_once("item:expiry", "Hive: test item", wait=True)
+    assert main.store.get("meta", mk)["at"] >= time.time() - 5

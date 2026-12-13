@@ -108,15 +108,17 @@ def test_dataset_notice_has_a_floor_for_admins():
 
 
 def test_old_server_copy_stops_writing_when_replaced():
-    main.claim_leader()
-    assert main.still_leader() and not main.store.readonly
-    main.store.b.save("meta", "leader", {"id": "newer-copy", "t": 0})  # a newer copy took over
-    assert not main.still_leader() and main.store.readonly
     import pytest
-    with pytest.raises(RuntimeError):
-        main.store.put("jobs", "x", {"id": "x"})
-    main.store.readonly = False
-    main.claim_leader()
+    try:
+        assert not main.claim_leader()  # nobody else was writing: no standby
+        assert main.still_leader() and not main.store.readonly
+        main.store.b.save("meta", "leader", {"id": "newer-copy", "t": 0})  # a newer copy took over
+        assert not main.still_leader() and main.store.readonly
+        with pytest.raises(RuntimeError):
+            main.store.put("jobs", "x", {"id": "x"})
+    finally:
+        main.store.readonly, main.store.instance, main.store.standby = False, None, False
+        main.store.b.save("meta", "leader", {"id": main.INSTANCE, "t": 0})
 
 
 def test_seed_cannot_wipe_a_project():

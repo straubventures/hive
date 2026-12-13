@@ -7,7 +7,7 @@ os.environ.setdefault("HIVE_DATA", tempfile.mkdtemp())
 import pytest
 from hive_core.signing import sha256
 from app import main
-from test_trust_fixes import c, member, post
+from test_trust_fixes import c, member, post, OWNER
 
 
 def put_blob(name, data):
@@ -38,7 +38,7 @@ def test_blobs_endpoint_finds_hashes_from_the_store_after_a_restart():
     s = put_blob("datasets/cas-idx/0.bin", b"indexed shard" * 50)
     main.store.put("datasets", "cas-idx", {"id": "cas-idx", "kind": "text", "status": "approved",
                                            "shards": [{"blob": "datasets/cas-idx/0.bin", "sha256": s, "size": 650}]})
-    main._blob_names.clear()
+    main._blob_names.clear(); main._blob_miss.clear(); main._reindex["at"] = 0  # what a restart forgets
     assert c.get(f"/blobs/{s}").content == b"indexed shard" * 50
 
 
@@ -150,3 +150,76 @@ def test_worker_cache_evicts_least_recently_used(worker, tmp_path, monkeypatch):
     worker.fetch("/b/2", sha256(blobs[2]), tmp_path / "o")
     left = {p.name for p in worker.cache_dir().iterdir()}
     assert left == {sha256(blobs[0]), sha256(blobs[2])}
+
+
+# ---------------- what may be downloaded ----------------
+def _dataset(did, status="approved", scan_ok=True):
+    tr = put_blob(f"datasets/{did}/train.bin", f"training {did}".encode() * 50)
+    val = put_blob(f"datasets/{did}/val.bin", f"held out {did}".encode() * 50)
+    old_val = put_blob(f"datasets/{did}/old-val.bin", f"old held out {did}".encode() * 50)  # replaced by a re-upload
+    main.store.put("datasets", did, {"id": did, "kind": "text", "status": status, "name": did,
+                                     "shards": [{"blob": f"datasets/{did}/train.bin", "sha256": tr, "size": 1, "scan_ok": scan_ok}],
+                                     "val_shard": {"blob": f"datasets/{did}/val.bin", "sha256": val, "size": 1, "scan_ok": scan_ok}})
+    return tr, val, old_val
+
+
+def _get_both(did, file, sha):
+    return c.get(f"/api/blob/datasets/{did}/{file}").status_code, c.get(f"/blobs/{sha}").status_code
+
+
+def test_held_out_shards_are_never_downloadable():
+    tr, val, old_val = _dataset("dl-ok"); main._reindex["at"] = 0
+    assert _get_both("dl-ok", "train.bin", tr) == (200, 200)  # workers' training shards still work
+    main.blob_src(val, "datasets/dl-ok/val.bin")  # even if the hash got into the index somehow
+    r = c.get(f"/blobs/{val}")
+    assert r.status_code == 404 and "immutable" not in r.headers.get("cache-control", "")
+    assert c.get("/api/blob/datasets/dl-ok/val.bin").status_code == 404
+    assert _get_both("dl-ok", "old-val.bin", old_val) == (404, 404)  # not listed in the dataset at all
+    # the same bytes listed as another dataset's training shard still don't go out
+    main.store.put("datasets", "dl-copy", {"id": "dl-copy", "kind": "text", "status": "approved", "name": "c",
+                                           "shards": [{"blob": "datasets/dl-copy/v.bin", "sha256": val, "size": 1}]})
+    main.blobs.put("datasets/dl-copy/v.bin", main.blobs.get("datasets/dl-ok/val.bin"))
+    assert _get_both("dl-copy", "v.bin", val) == (404, 404)
+
+
+def test_shards_of_datasets_awaiting_review_or_rejected_are_not_downloadable():
+    for did, status, scan_ok in (("dl-review", "review", True), ("dl-unscanned", "review", False),
+                                 ("dl-notice", "notice", True), ("dl-rejected", "rejected", True)):
+        tr, val, _ = _dataset(did, status, scan_ok)
+        main._reindex["at"] = 0
+        assert _get_both(did, "train.bin", tr) == (404, 404), did
+        assert _get_both(did, "val.bin", val) == (404, 404), did
+    # the owner's / admins' preview (authenticated, reads storage directly) still shows the data
+    r = c.get("/api/admin/dataset/dl-unscanned/preview", headers=OWNER)
+    assert r.status_code == 200, r.text
+    assert "training dl-unscanned" in json.dumps(r.json()) or "held out dl-unscanned" in json.dumps(r.json())
+    # approved later: its training shard becomes downloadable, its test shard never
+    d = main.store.get("datasets", "dl-review"); d["status"] = "approved"; main.store.put("datasets", "dl-review", d)
+    tr, val = d["shards"][0]["sha256"], d["val_shard"]["sha256"]
+    main._blob_miss.clear(); main._reindex["at"] = 0
+    assert _get_both("dl-review", "train.bin", tr) == (200, 200)
+    assert _get_both("dl-review", "val.bin", val) == (404, 404)
+
+
+def test_unknown_hashes_are_cached_and_reindexing_is_rate_limited(monkeypatch):
+    calls = []
+    real = main._index_blobs
+    monkeypatch.setattr(main, "_index_blobs", lambda: calls.append(1) or real())
+    main._blob_miss.clear(); main._reindex["at"] = 0
+    for i in range(30):
+        assert c.get("/blobs/" + f"{i:064x}").status_code == 404
+    assert c.get("/blobs/" + "0" * 64).status_code == 404
+    assert len(calls) == 1  # thirty unknown hashes, one re-index
+    assert len(main._blob_miss) >= 30
+    # a blob the server hands out in a task is found at once, without waiting for the miss to expire
+    s = put_blob("datasets/dl-late/0.bin", b"late shard" * 80)
+    main.store.put("datasets", "dl-late", {"id": "dl-late", "kind": "text", "status": "approved",
+                                           "shards": [{"blob": "datasets/dl-late/0.bin", "sha256": s, "size": 800}]})
+    assert c.get(f"/blobs/{s}").status_code == 404  # missed (no re-index allowed yet)
+    main.blob_src(s, "datasets/dl-late/0.bin")
+    assert c.get(f"/blobs/{s}").status_code == 200
+    assert len(calls) == 1
+    # once the window has passed, an unknown hash re-indexes again (and a miss expires)
+    main._reindex["at"] = 0; main._blob_miss.clear()
+    c.get("/blobs/" + "f" * 64)
+    assert len(calls) == 2

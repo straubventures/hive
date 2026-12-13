@@ -15,8 +15,19 @@ reload() and shutdown call it).
 stay in the backend; `query()` pages them on demand (the public /api/ledger cursor walk) and
 `exists()` answers "was this event ever recorded" with a Bloom filter of every id that is not
 in memory, asking the backend only on a (rare) filter hit. Nothing that is still waiting to be
-written is ever dropped from memory."""
-import hashlib, json, logging, os, threading, time
+written is ever dropped from memory.
+
+One writer at a time (Cloud Run rollouts run the old and the new copy side by side for a minute or
+more): each copy claims `meta/leader` at startup (`claim_leader`, written straight to the backend).
+A copy re-reads that document at least every LEADER_TTL_S before it writes (the writer thread
+checks before every batch, merges and ledger appends call `ensure_leader`); the moment another copy
+holds it, it goes readonly, gets DRAIN_S to send what it had already queued (work it already told
+members was accepted), drops and logs whatever is left, and writes a "stepped down" note in its
+heartbeat doc `meta/hb-<id>`. The new copy stays in standby (no writes at all, so no merges and no
+ledger lines) until it sees that note or the old copy's heartbeat goes stale, then reloads
+everything from the backend and starts writing. So the two copies never write at the same time.
+Puts during standby or after being replaced raise `Replaced` (the API answers 503, clients retry)."""
+import contextlib, hashlib, json, logging, os, threading, time
 from pathlib import Path
 
 log = logging.getLogger("hive.store")
@@ -28,6 +39,17 @@ COLLECTIONS = ["workers", "ledger", "datasets", "jobs", "requests", "flags", "me
 # collection -> (field the backend loads the newest by, field memory keeps the newest by, how many, max age in s or None)
 WINDOWS = {"ledger": ("t", "seq", 10_000, None), "events": ("t", "t", 20_000, 7 * 86400)}
 TRIM_SLACK = 1_000  # trim once a window is this far over its size, so sorting is rare
+# Handover between copies of the server (see the module docstring).
+LEADER_TTL_S = 2.0    # the leader doc is never older than this when a write goes out
+WATCH_S = 0.5         # the leader watcher's cadence (re-reads the leader doc every 2nd beat)
+HEARTBEAT_S = 3.0     # the leader writes meta/hb-<id> this often
+STALE_S = 15.0        # a heartbeat older than this means that copy has stopped
+DRAIN_S = 4.0         # a replaced copy may finish sending writes it had already queued for this long
+LEGACY_WAIT_S = 40.0  # replacing a copy from before heartbeats: it only checked every 30 s
+
+
+class Replaced(RuntimeError):
+    """This copy may not write: a newer copy took over, or this one is still taking over."""
 
 
 class Bloom:
@@ -67,6 +89,19 @@ class Store:
         self.cold = {c: Bloom() for c in WINDOWS}  # ids of windowed docs that live only in the backend
         self.data = {c: self._load(c) for c in COLLECTIONS}
         self.readonly = False  # set when a newer copy of the server has taken over (during a deploy)
+        self.instance = None   # this copy's id once it has claimed meta/leader (None: no leader checks)
+        self.standby = False   # claimed, but the copy it replaced may still be writing
+        self.on_reloaded = None  # called (writes allowed) after the takeover reload, before standby ends
+        self._leader_at = 0.0  # when meta/leader was last read
+        self._claimed_at = 0.0
+        self._prev = None      # the copy this one replaced
+        self._replaced_by = None
+        self._drain_until = 0.0
+        self._handoff_tid = None
+        self._hb_at = 0.0
+        self.dropped = 0       # queued writes thrown away after being replaced
+        self._sections = 0     # leading() sections running now (merges, accepts, ledger moves)
+        self._tls = threading.local()
         self.write_behind = hasattr(backend, "commit") if write_behind is None else write_behind
         # (col, id) -> "set" (write the in-memory document, or delete it if gone) or {field: amount} (atomic increments)
         self._pending: dict = {}
@@ -182,8 +217,7 @@ class Store:
 
     def incr(self, col, id, fields: dict):
         """Add to counters atomically in the backend, so no copy of the server can overwrite them."""
-        if self.readonly:
-            raise RuntimeError("this copy of the server has been replaced; not writing")
+        self._guard()
         with self.lock:
             doc = self.data[col].setdefault(id, {})
             for k, v in fields.items():
@@ -243,6 +277,9 @@ class Store:
         failed = []
         if len(ops) == len(batch) and len(ops) > 1:
             for item, op in zip(batch, ops):
+                if not self._may_commit():
+                    failed.append((item, err))
+                    continue
                 try:
                     self.b.commit([op])
                     self._ok([item[0]])
@@ -250,6 +287,9 @@ class Store:
                     failed.append((item, e))
         else:
             failed = [(item, err) for item in batch]
+        if failed and self.readonly and not self._may_commit():
+            self._drop([item for item, _ in failed], "after being replaced (backend failing)")
+            return
         with self._cv:
             for (k, p), e in failed:
                 first = self._first_fail.setdefault(k, now)
@@ -311,6 +351,9 @@ class Store:
                         ops.append(("incr", col, id, p))
                     keep.append(((col, id), p))
                 batch = keep
+                if ops and not self._may_commit():
+                    self._drop(batch, "after being replaced")
+                    ops, batch = [], []
                 if ops:
                     self.b.commit(ops)
                     if self._first_fail:
@@ -325,6 +368,205 @@ class Store:
                     self._busy = False
                     self._cv.notify_all()
 
+    # ---------- one writer at a time ----------
+    def _guard(self):
+        if self.readonly and getattr(self._tls, "depth", 0) and time.time() < self._drain_until:
+            return  # finishing a merge / accept / credit move that started while this copy led
+        if self.readonly or (self.standby and threading.get_ident() != self._handoff_tid):
+            raise Replaced("this copy of the server has been replaced; not writing" if self.readonly
+                           else "this copy of the server is taking over; try again in a few seconds")
+        if self.instance is not None and time.time() - self._leader_at > LEADER_TTL_S:
+            self._check_leader()  # normally the watcher keeps this fresh; this is the fallback
+            if self.readonly:
+                raise Replaced("this copy of the server has been replaced; not writing")
+
+    def _bput(self, col, id, doc):
+        """Straight to the backend, past the write-behind queue (leader and heartbeat docs)."""
+        if hasattr(self.b, "commit"):
+            self.b.commit([("put", col, id, doc)])
+        else:
+            self.b.save(col, id, doc)
+
+    def claim_leader(self, instance) -> bool:
+        """Become the copy that writes. Returns True if this copy has to wait in standby for the
+        copy it replaced to stop (watch_leader ends the standby)."""
+        prev = self.b.get("meta", "leader") or {}
+        t = time.time()
+        self._prev = prev.get("id") if prev.get("id") not in (None, instance) else None
+        self.instance, self._claimed_at, self._leader_at = instance, t, t
+        self.readonly, self._replaced_by = False, None
+        doc = {"id": instance, "t": int(t), "since": t, "prev": self._prev}
+        self._bput("meta", "leader", doc)
+        with self.lock:
+            self.data["meta"]["leader"] = doc
+        self.standby = self._prev is not None and not self._prev_stopped(t)
+        self._heartbeat(t)
+        if self.standby:
+            print(f"store: took over from {self._prev}; standing by until it has stopped writing")
+        return self.standby
+
+    def _heartbeat(self, t):
+        try:
+            self._bput("meta", f"hb-{self.instance}", {"id": f"hb-{self.instance}", "hb": t})
+            self._hb_at = t
+        except Exception as e:
+            log.warning("store: heartbeat failed: %s", e)
+
+    def _prev_stopped(self, now) -> bool:
+        """Has the copy this one replaced stopped writing?"""
+        hb = self.b.get("meta", f"hb-{self._prev}")
+        if hb is None:  # a copy from before heartbeats notices on its 30 s tick
+            return now - self._claimed_at > LEGACY_WAIT_S
+        if hb.get("stepped_down") and hb.get("for") == self.instance:
+            return True
+        return now - max(hb.get("hb", 0), 0) > STALE_S
+
+    def _check_leader(self) -> bool:
+        """Fresh read of meta/leader; steps down if another copy holds it. True while this copy leads."""
+        try:
+            cur = self.b.get("meta", "leader") or {}
+        except Exception as e:  # can't tell: keep going (a backend that can't be read can't be written either)
+            self._leader_at = time.time() - LEADER_TTL_S + 0.5  # try again shortly
+            log.warning("store: leader check failed: %s", e)
+            return not self.readonly
+        self._leader_at = time.time()
+        if cur.get("id") not in (None, self.instance):
+            self._step_down(cur["id"])
+        return not self.readonly
+
+    def _step_down(self, by):
+        with self._cv:
+            if self.readonly:
+                return
+            self.readonly, self._replaced_by = True, by
+            self._drain_until = time.time() + DRAIN_S
+            self._pending.pop(("meta", "leader"), None)  # never write over the new copy's claim
+            n = len(self._pending)
+            self._urgent = True
+            self._cv.notify_all()
+        log.warning("store: copy %s took over; this copy stops writing (%d queued documents get %.0f s to go out)", by, n, DRAIN_S)
+        print(f"store: a newer copy of the server ({by}) took over; this copy stops writing ({n} queued documents get {DRAIN_S:.0f} s to go out)")
+
+    def _may_commit(self) -> bool:
+        """May the writer send a batch now? (Called from the writer thread before every commit.)"""
+        if self.instance is None:
+            return True
+        if not self.readonly and time.time() - self._leader_at > LEADER_TTL_S:
+            self._check_leader()
+        if not self.readonly:
+            return not self.standby or self._handoff_tid is not None
+        return time.time() < self._drain_until
+
+    def _drop(self, items, why):
+        keys = [k for k, _ in items]
+        with self._cv:
+            self.dropped += len(keys)
+        log.error("store: dropped %d queued writes %s: %s", len(keys), why, ", ".join(f"{c}/{i}" for c, i in keys[:20]))
+        print(f"store: DROPPED {len(keys)} queued writes {why}: {', '.join(f'{c}/{i}' for c, i in keys[:20])}")
+
+    def leader_ok(self, max_age=LEADER_TTL_S) -> bool:
+        """True while this copy is the one that writes (meta/leader read at most max_age ago)."""
+        if self.readonly:
+            return False
+        if self.instance is not None and time.time() - self._leader_at >= max_age:
+            self._check_leader()
+        return not self.readonly
+
+    def ensure_leader(self):
+        """Raise Replaced unless this copy may write now. Merges, round files and ledger lines call
+        this first: the per-put check alone could let a merge start on a stale round."""
+        if not self.leader_ok():
+            raise Replaced("this copy of the server has been replaced; not writing")
+        if self.standby and threading.get_ident() != self._handoff_tid:
+            raise Replaced("this copy of the server is taking over; try again in a few seconds")
+
+    @contextlib.contextmanager
+    def leading(self):
+        """A group of writes that must happen whole or not at all (a merge: round file, momentum,
+        job doc; an accepted piece: credits, ledger line, job doc). Starts only while this copy
+        leads; if a newer copy takes over meanwhile, the section may finish (within DRAIN_S) and
+        the stepped-down note waits for it, so the new copy never reloads half of it. A nested
+        section belongs to the outer one and doesn't check again."""
+        if not getattr(self._tls, "depth", 0):
+            self.ensure_leader()
+        with self._cv:
+            self._sections += 1
+        self._tls.depth = getattr(self._tls, "depth", 0) + 1
+        try:
+            yield
+        finally:
+            self._tls.depth -= 1
+            with self._cv:
+                self._sections -= 1
+                self._cv.notify_all()
+
+    def watch_leader(self):
+        """Start the thread that keeps the leader doc fresh, writes heartbeats, ends the standby
+        (reload, then on_reloaded) and, once replaced, lets queued writes drain and says so."""
+        t = threading.Thread(target=self._watch_loop, name="store-leader", daemon=True)
+        t.start()
+        return t
+
+    def _watch_loop(self):
+        beat = 0
+        while True:
+            time.sleep(WATCH_S)
+            beat += 1
+            try:
+                if not self.readonly and (beat % 2 == 0 or time.time() - self._leader_at > LEADER_TTL_S / 2):
+                    self._check_leader()
+                if self.readonly:
+                    self._finish_step_down()
+                    return
+                now = time.time()
+                if self.standby and self._prev_stopped(now):
+                    self._take_over()
+                if not self.readonly and now - self._hb_at >= HEARTBEAT_S:
+                    self._heartbeat(now)
+            except Exception as e:  # keep watching
+                log.warning("store: leader watch: %s", e)
+                print("store: leader watch error:", type(e).__name__, e)
+
+    def _take_over(self):
+        """The copy we replaced has stopped: pick up everything it wrote, then start writing."""
+        self._handoff_tid = threading.get_ident()
+        try:
+            self.reload()
+            if self.readonly:
+                return
+            if self.on_reloaded:
+                self.on_reloaded()
+            if not self.flush(30):
+                raise RuntimeError("takeover writes did not go out")
+            self.standby = False
+        finally:
+            self._handoff_tid = None
+        print(f"store: took over from {self._prev}; writing now")
+        try:
+            self.delete("meta", f"hb-{self._prev}")
+        except Exception:
+            pass
+
+    def _finish_step_down(self):
+        """Replaced: wait (at most DRAIN_S) for already-queued writes, drop the rest, and tell the
+        new copy it can start."""
+        with self._cv:
+            self._urgent = True
+            self._cv.notify_all()
+            while (self._pending or self._busy or self._sections) and time.time() < self._drain_until:
+                self._cv.wait(0.05)
+            while self._busy:  # a batch already on its way: let it land before saying we stopped
+                self._cv.wait(0.05)
+            left = list(self._pending.items())
+            self._pending.clear()
+        if left:
+            self._drop(left, "after being replaced (drain time ran out)")
+        try:
+            self._bput("meta", f"hb-{self.instance}", {"id": f"hb-{self.instance}", "hb": time.time(),
+                                                      "stepped_down": True, "for": self._replaced_by, "dropped": self.dropped})
+        except Exception as e:
+            log.warning("store: stepped-down note failed: %s", e)
+
     def get(self, col, id, default=None):
         return self.data[col].get(id, default)
 
@@ -332,8 +574,7 @@ class Store:
         return list(self.data[col].values())
 
     def put(self, col, id, doc):
-        if self.readonly:
-            raise RuntimeError("this copy of the server has been replaced; not writing")
+        self._guard()
         with self.lock:
             self.data[col][id] = doc
             if self.write_behind:
@@ -345,8 +586,7 @@ class Store:
         return doc
 
     def delete(self, col, id):
-        if self.readonly:
-            raise RuntimeError("this copy of the server has been replaced; not writing")
+        self._guard()
         with self.lock:
             self.data[col].pop(id, None)
             if self.write_behind:

@@ -1,6 +1,6 @@
 """Hive server: public registry, anonymous credit ledger, review queue and
 training coordinator. Request logging is disabled; no IPs are read or stored."""
-import asyncio, hashlib, io, json, os, re, secrets, time
+import asyncio, hashlib, io, json, os, re, secrets, threading, time
 from pathlib import Path
 from fastapi import FastAPI, Request, HTTPException, Header, BackgroundTasks
 from fastapi.responses import Response, FileResponse, JSONResponse
@@ -62,6 +62,13 @@ outbox = Outbox(store)
 def ledger(pub, amount, reason, ref=None, dedup=None):
     """Move credits exactly once. `dedup` names the real-world cause (a task id, a
     proposal id, a client idempotency key); applying the same cause twice does nothing."""
+    # Whole or not at all, and never from a copy that has been replaced or is still taking over (the
+    # event marks the move as applied, so an event without its credits could never be retried).
+    with store.leading():
+        return _ledger(pub, amount, reason, ref, dedup)
+
+
+def _ledger(pub, amount, reason, ref, dedup):
     dedup = dedup or f"{reason}:{ref}:{secrets.token_hex(8)}"
     if not outbox.emit("credits", pub, {"who": fingerprint(pub), "amount": amount, "reason": reason, "ref": ref}, dedup):
         return False
@@ -666,9 +673,33 @@ def server_key():
 BLOB_RE = re.compile(r"^(jobs|datasets)/[A-Za-z0-9_\-]+/[A-Za-z0-9_\-.]+$")
 
 
+def _val_shas() -> set:
+    return {d["val_shard"].get("sha256") for d in store.all("datasets") if d.get("val_shard")}
+
+
+def blob_public(name: str) -> bool:
+    """May workers download this blob? Project files (weights) yes. Dataset files only if they are
+    a training shard of an approved dataset: never a held-out (test) shard, which the hidden
+    rotating validation depends on (workers never need it), never one it replaced, and nothing
+    from a dataset still awaiting review or rejected (an owner's upload, scanned or not). Admin
+    and owner previews read blobs directly, not through these endpoints."""
+    parts = name.split("/")
+    if len(parts) < 3 or parts[0] not in ("jobs", "datasets"):
+        return False
+    if parts[0] == "jobs":
+        return True
+    d = store.get("datasets", parts[1])
+    if len(parts) != 3 or not d or d.get("status") != "approved":
+        return False
+    rec = next((s for s in d.get("shards") or [] if s.get("blob") == name), None)
+    if rec is None or name == (d.get("val_shard") or {}).get("blob"):
+        return False
+    return rec.get("sha256") not in _val_shas()
+
+
 @app.get("/api/blob/{name:path}")
 def blob(name: str):
-    if not BLOB_RE.match(name) or ".." in name:
+    if not BLOB_RE.match(name) or ".." in name or not blob_public(name):
         raise HTTPException(404)
     data = blobs.get(name)
     if data is None:
@@ -686,13 +717,24 @@ SIGNED_TTL = 900
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 _blob_names: dict[str, str] = {}   # sha256 -> blob name
 _signed: dict[str, tuple] = {}     # blob name -> (url, expires)
+# An unknown hash used to re-index every dataset and job on each request (a cheap way to load the
+# server): unknown hashes are remembered for MISS_TTL_S, and re-indexing runs at most every REINDEX_S.
+MISS_TTL_S = 300
+MISS_MAX = 20_000
+REINDEX_S = 10.0
+_blob_miss: dict[str, float] = {}  # sha256 -> until when it is known to be missing
+_reindex = {"at": 0.0}
+_index_lock = threading.Lock()
 
 
 def _index_blobs():
     idx = {}
+    val = _val_shas()
     for d in store.all("datasets"):
-        for s in d.get("shards", []) + ([d["val_shard"]] if d.get("val_shard") else []):
-            if s.get("blob") and SHA_RE.match(str(s.get("sha256", ""))):
+        if d.get("status") != "approved":
+            continue
+        for s in d.get("shards", []):
+            if s.get("blob") and SHA_RE.match(str(s.get("sha256", ""))) and s["sha256"] not in val:
                 idx[s["sha256"]] = s["blob"]
     for j in store.all("jobs"):
         if j.get("weights_blob") and SHA_RE.match(str(j.get("weights_sha", ""))):
@@ -700,9 +742,33 @@ def _index_blobs():
     _blob_names.clear(); _blob_names.update(idx)
 
 
+def _blob_lookup(sha: str):
+    """The blob name for a hash, re-indexing (rate-limited) only for hashes not recently missed."""
+    name = _blob_names.get(sha)
+    if name:
+        return name
+    t = time.time()
+    if _blob_miss.get(sha, 0) > t:
+        return None
+    if t - _reindex["at"] >= REINDEX_S and _index_lock.acquire(blocking=False):
+        try:
+            _reindex["at"] = t
+            _index_blobs()
+        finally:
+            _index_lock.release()
+        name = _blob_names.get(sha)
+    if not name:
+        if len(_blob_miss) >= MISS_MAX:
+            for k in [k for k, u in list(_blob_miss.items()) if u <= t] or list(_blob_miss)[:MISS_MAX // 2]:
+                _blob_miss.pop(k, None)
+        _blob_miss[sha] = t + MISS_TTL_S
+    return name
+
+
 def blob_src(sha: str, name: str) -> str:
     """Where a worker should download this blob first."""
     _blob_names[sha] = name
+    _blob_miss.pop(sha, None)
     if SIGNED_URLS and hasattr(blobs, "signed_url"):
         hit = _signed.get(name)
         if hit and hit[1] - time.time() > SIGNED_TTL / 3:
@@ -729,13 +795,14 @@ def add_blob_src(t: dict) -> dict:
 def blob_by_hash(sha: str):
     if not SHA_RE.match(sha):
         raise HTTPException(404)
-    if sha not in _blob_names:
-        _index_blobs()
-    name = _blob_names.get(sha)
+    name = _blob_lookup(sha)
+    if name and (not blob_public(name) or sha in _val_shas()):
+        raise HTTPException(404, headers={"Cache-Control": "no-store"})
     data = blobs.get(name) if name else None
     # Cached for a year by browsers and the CDN, so never serve bytes that don't match the name.
     if data is None or sha256(data) != sha:
         _blob_names.pop(sha, None)
+        _blob_miss[sha] = time.time() + MISS_TTL_S
         raise HTTPException(404, headers={"Cache-Control": "no-store"})
     return Response(data, media_type="application/octet-stream", headers={"Cache-Control": "public, max-age=31536000, immutable"})
 
@@ -1350,20 +1417,30 @@ STARTED = time.time()
 
 
 def claim_leader():
-    store.put("meta", "leader", {"id": INSTANCE, "t": now()})
+    """Become the copy that writes (store.py: one writer at a time). True if this copy must stand
+    by until the copy it replaced has stopped."""
+    return store.claim_leader(INSTANCE)
 
 
 def still_leader() -> bool:
-    try:
-        cur = store.fresh("meta", "leader") or {}
-    except Exception:
-        return True  # can't tell; keep going rather than stall
-    if cur.get("id") not in (None, INSTANCE):
-        if not store.readonly:
-            print("a newer copy of the server took over; this copy stops writing")
-        store.readonly = True
-        return False
-    return True
+    return store.leader_ok(0)  # a fresh read of meta/leader
+
+
+def _after_takeover():
+    """Runs once the copy we replaced has stopped and the store has reloaded, before this copy
+    writes anything: forget round state read before the reload, re-chain lines the old copy wrote."""
+    for jid in list(coord.state):
+        with coord.job_lock(jid):
+            coord.state.pop(jid, None)
+    _blob_names.clear(); _blob_miss.clear()
+    ledger_chain.backfill(store)
+
+
+@app.exception_handler(store_mod.Replaced)
+async def _replaced(req: Request, e: Exception):
+    """Mid-handover between two copies of the server (a deploy): clients retry 5xx with the same body."""
+    return JSONResponse({"detail": "The Hive server is restarting; try again in a few seconds."}, status_code=503,
+                        headers={"Retry-After": "5", "Cache-Control": "no-store"})
 
 
 @app.on_event("startup")
@@ -1372,10 +1449,14 @@ async def _bg():
     # leases and checks all use it, so give it room to queue on the coordinator lock.
     from concurrent.futures import ThreadPoolExecutor
     asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(max_workers=48, thread_name_prefix="hive-io"))
-    claim_leader()
+    await asyncio.to_thread(claim_leader)
+    store.on_reloaded = _after_takeover
+    store.watch_leader()
 
-    async def resume_checks():  # proposals whose checks a restart interrupted
+    async def resume_checks():  # proposals whose checks a restart interrupted (after the takeover)
         await asyncio.sleep(5)
+        while store.standby and not store.readonly:
+            await asyncio.sleep(1)
         for j in store.all("jobs"):
             if j.get("status") == "checking":
                 await run_checks(j["id"])
@@ -1395,15 +1476,12 @@ async def _bg():
     asyncio.create_task(pump())
 
     async def loop():
-        reloaded = False
         while True:
             await asyncio.sleep(30)
-            if not await asyncio.to_thread(still_leader):  # a fresh read waits for queued writes
+            # store.watch_leader keeps meta/leader fresh, ends the standby (reload + _after_takeover)
+            # and stops this copy's writes the moment a newer copy claims it
+            if store.standby or not await asyncio.to_thread(store.leader_ok):
                 continue
-            if not reloaded and time.time() - STARTED > 75:
-                # the copy we replaced has stopped writing by now; pick up anything it saved after we started
-                await asyncio.to_thread(store.reload); reloaded = True
-                await asyncio.to_thread(ledger_chain.backfill, store)  # lines the old copy wrote get chained too
             try:
                 record_network()
                 await asyncio.to_thread(coord.tick)
@@ -1416,6 +1494,7 @@ async def _bg():
                 week = now() - 7 * 86400
                 for d in [d for d in list(store.data["idem"].items()) if d[1].get("t", 0) < week]:
                     store.delete("idem", d[0])
+                notify.expire_markers()
                 for c in store_mod.WINDOWS:  # older ledger lines / events stay in the backend only
                     await asyncio.to_thread(store.trim, c, True)
             except Exception as e:  # keep the loop alive

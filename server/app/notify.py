@@ -12,6 +12,7 @@ import hashlib, hmac, logging, os, re, threading, time
 
 log = logging.getLogger("hive.notify")
 MAX_PER_HOUR = 20
+MARKER_TTL_S = 30 * 86400  # "already texted about this item" markers expire after 30 days
 LINK_TTL = 7 * 86400
 KINDS = ("job", "request", "dataset", "incident")
 
@@ -133,9 +134,10 @@ def send_once(key: str, body: str, wait: bool = False) -> bool:
             return False
         with _lock:
             mk = "notify-" + hashlib.sha256(key.encode()).hexdigest()[:32]
-            if _store.get("meta", mk):
-                return False
             now = time.time()
+            old = _store.get("meta", mk)
+            if old and old.get("at", 0) > now - MARKER_TTL_S:
+                return False
             if not configured():
                 _store.put("meta", mk, {"id": mk, "at": int(now), "sent": False})
                 log.info("owner text skipped (Twilio not configured): %s", body)
@@ -154,6 +156,19 @@ def send_once(key: str, body: str, wait: bool = False) -> bool:
     except Exception as e:
         log.warning("owner text not queued: %s", e.__class__.__name__)
         return False
+
+
+def expire_markers(now: float | None = None) -> int:
+    """Delete "already texted" markers older than MARKER_TTL_S (the server's periodic tick)."""
+    if _store is None:
+        return 0
+    cut = (now or time.time()) - MARKER_TTL_S
+    with _lock:
+        old = [k for k, d in list(_store.data["meta"].items())
+               if k.startswith("notify-") and k != "notify-rate" and isinstance(d, dict) and d.get("at", 0) < cut]
+        for k in old:
+            _store.delete("meta", k)
+    return len(old)
 
 
 # ---------- the events ----------

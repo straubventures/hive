@@ -6,7 +6,7 @@ sys.path[:0] = [str(ROOT / "core"), str(ROOT / "server"), str(ROOT / "tests"), s
 os.environ.setdefault("HIVE_DATA", tempfile.mkdtemp())
 import torch
 from hive_core import signing
-from app import main, ledger_chain
+from app import main, ledger_chain, coordinator
 from test_trust_fixes import c, member
 from test_safety import REC, image_dataset
 import verify_ledger
@@ -70,8 +70,10 @@ def test_update_tuned_to_public_check_is_rejected_by_hidden_sample(monkeypatch):
     from hive_core import weights
     raw = weights.dump(_signed_step(j, 20.0))  # makes the hidden sample worse
     ok, why, credits = main.coord.submit(_lease(j, pub), pub, raw, {})
-    assert not ok and credits == 0 and "hidden test examples" in why
-    assert "→" not in why  # the hidden losses aren't revealed
+    assert not ok and credits == 0
+    # the same plain words as a failed public check: neither which check failed nor any losses
+    assert why == coordinator.REJECT_WORSE == "the model didn't improve on test data it never trained on"
+    assert "hidden" not in why and "→" not in why
 
 
 def test_real_improvement_passes_hidden_sample(monkeypatch):
