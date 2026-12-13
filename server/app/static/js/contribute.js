@@ -77,8 +77,52 @@
     const u = new URL(a.href, location.href);
     if (u.origin !== location.origin || (u.pathname === location.pathname && u.hash)) return;
     e.preventDefault();
-    window.open(u.href, '_blank', 'noopener');
-    log('opened ' + u.pathname + ' in a new tab so training keeps going here');
+    showPage(u);
+  });
+
+  // While this tab trains, other Hive pages open on top of it (same tab, same address bar),
+  // so training keeps going underneath. Going back to the Contribute page closes the view.
+  const home = location.pathname + location.search;
+  let view = null;
+  function closeView() {
+    if (!view) return;
+    view.remove(); view = null;
+    document.documentElement.style.overflow = '';
+    document.title = homeTitle;
+  }
+  const homeTitle = document.title;
+  function showPage(u, push = true) {
+    if (u.pathname === location.pathname && !view) return;
+    if (u.pathname === new URL(home, location.href).pathname) { closeView(); if (push) history.pushState({}, '', home); return; }
+    if (!view) {
+      view = document.createElement('div');
+      view.className = 'tab-view';
+      view.innerHTML = '<iframe title="Hive page"></iframe><a class="tab-view-pill" href="' + home + '">Training in this tab · back to it</a>';
+      view.querySelector('.tab-view-pill').addEventListener('click', (ev) => { ev.preventDefault(); closeView(); history.pushState({}, '', home); });
+      const fr = view.querySelector('iframe');
+      fr.addEventListener('load', () => {
+        let loc; try { loc = fr.contentWindow.location; } catch { return; }
+        if (loc.pathname === new URL(home, location.href).pathname) { closeView(); history.replaceState({}, '', home); return; }
+        document.title = fr.contentDocument.title;
+        if (loc.href !== location.href) history.replaceState({}, '', loc.href);
+        fr.contentDocument.addEventListener('click', (ev) => {  // links inside follow the same rule
+          const a = ev.target.closest && ev.target.closest('a[href]');
+          if (!a || a.target || ev.metaKey || ev.ctrlKey || ev.shiftKey) return;
+          const v = new URL(a.href, loc.href);
+          if (v.origin !== location.origin) { ev.preventDefault(); window.open(v.href, '_blank', 'noopener'); }
+          else if (v.pathname === new URL(home, location.href).pathname) { ev.preventDefault(); closeView(); history.pushState({}, '', home); }
+        });
+      });
+      document.body.appendChild(view);
+      document.documentElement.style.overflow = 'hidden';
+    }
+    view.querySelector('iframe').src = u.href;
+    if (push) history.pushState({}, '', u.href);
+  }
+  window.addEventListener('popstate', () => {
+    const u = new URL(location.href);
+    if (u.pathname + u.search === home || u.pathname === new URL(home, location.href).pathname) closeView();
+    else if (running || view) showPage(u, false);
   });
   window.addEventListener('beforeunload', (e) => { if (running) { e.preventDefault(); e.returnValue = ''; } }); // browser shows its own "Leave site?" warning
 
