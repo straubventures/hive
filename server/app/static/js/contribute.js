@@ -409,6 +409,8 @@
         } else if (res.accepted) {
           announce({ state: 'paid', credits: res.credits });
           stats.done++; stats.earned += res.credits; log(`+${fmt(res.credits, 2)} credits · ${res.reason}`, 'ok');
+          // A few clean pieces in a row: forget an old crash so the tab goes back to full-size pieces.
+          if (crashes && stats.done % 3 === 0) { crashes--; micro = crashes >= 2 ? 1 : crashes === 1 ? 2 : SMALL ? 4 : 0; try { localStorage.setItem('hive_tab_crashes', crashes); } catch (e) { } }
           for (const id of ['#tab-balance', '#tab-earned']) { const el = $(id); el.classList.remove('pop'); void el.offsetWidth; el.classList.add('pop'); }
           $('#tab-pending').textContent = '+' + fmt(res.credits, 2) + ' paid'; $('#tab-pay').textContent = 'added to your credits';
           appNudge();
@@ -468,7 +470,7 @@
     if (running) return;
     running = true; restarts = [];
     markLive(true);
-    if (crashes) log(`This tab closed by itself last time (usually the browser running out of memory), so it now trains in smaller pieces (${micro} at a time).`);
+    if (crashedLastTime && crashes) log(`This tab closed by itself last time (usually the browser running out of memory), so it now trains in smaller pieces (${micro} at a time).`);
     $('#tab-start').textContent = 'Stop'; $('#tab-start').classList.add('on');
     bootEngine(); // usually already loaded in the background
     loop();
