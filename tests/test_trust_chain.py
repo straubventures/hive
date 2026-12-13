@@ -178,3 +178,38 @@ def test_install_ps1_honours_share():
     assert '"--share"' in t and '--share=*' in t and "setup --share $Share" in t
     assert '"gentle", "recommended", "max"' in t and "start --background" in t
     assert "HIVE_SHARE" in t  # works with `irm | iex`, which can't pass arguments
+
+
+# ---------- checks run outside the coordinator lock ----------
+def test_round_closing_during_a_check_is_no_penalty_and_leases_are_not_blocked():
+    """submit() validates without holding coord.lock (so leases don't wait behind it); if the round
+    is merged meanwhile, the update gets the stale answer, no credits, and its blob is removed."""
+    import threading
+    from hive_core import weights
+    j = _running_job("check-race")
+    _, pub = member()
+    tid = _lease(j, pub)
+    raw = weights.dump(_signed_step(j, -0.05))
+    co, real = main.coord, main.coord._check
+    seen = {}
+
+    def slow_check(*a):
+        st = co.st(j["id"]); base = co.base_model(j)
+        st.sum = {k: torch.zeros_like(x) for k, x in base.state_dict().items()}; st.count = 1
+
+        def other():  # another request: it must get the lock while this check runs
+            seen["unlocked"] = co.lock.acquire(timeout=5)
+            if seen["unlocked"]:
+                co.merge(main.store.get("jobs", j["id"])); co.lock.release()
+        t = threading.Thread(target=other); t.start(); t.join()
+        return real(*a)
+    co._check = slow_check
+    try:
+        before = (main.store.get("workers", pub) or {}).get("credits", 0)
+        ok, why, credits = co.submit(tid, pub, raw, {})
+    finally:
+        co._check = real
+    assert seen["unlocked"]
+    assert (ok, credits) == (False, 0) and "no penalty" in why, why
+    assert (main.store.get("workers", pub) or {}).get("credits", 0) == before
+    assert not main.coord.b.list(f"jobs/{j['id']}/upd")

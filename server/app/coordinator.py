@@ -6,7 +6,8 @@ against a held-out batch, pays credits for accepted work, keeps each accepted
 update (as uploaded, int8 or float16), and when enough updates arrive merges them
 with a Byzantine-robust average and an outer optimiser step (hive_core.merge) to
 produce the next round's weights."""
-import hashlib, hmac, logging, math, re, secrets, threading, time
+import hashlib, hmac, logging, math, os, re, secrets, threading, time
+from concurrent.futures import ThreadPoolExecutor
 import torch
 from hive_core import models, recipes, weights, data, merge as merging, delta_codec
 from hive_core.signing import sha256
@@ -51,6 +52,9 @@ class Coordinator:
         # so it survives restarts; the random fallback is only for tools that build a bare Coordinator.
         self.val_secret = secrets.token_bytes(32)
         torch.set_num_threads(2)
+        # Updates checked at the same time (each check is two small forward passes with 2 threads).
+        self.check_slots = threading.BoundedSemaphore(max(1, min(4, (os.cpu_count() or 2) // 2)))
+        self._io = None  # small pool for blob reads at merge time and cleanup afterwards
 
     # ---------- helpers ----------
     def st(self, jid):
@@ -121,13 +125,15 @@ class Coordinator:
         return shard.batch(SECRET_VAL_BATCH, torch.Generator().manual_seed(self.val_seed(job["id"], rnd)), "cpu")
 
     @torch.no_grad()
-    def secret_val(self, base, trial, job):
-        """(base loss, trial loss) on this round's hidden sample."""
-        st = self.st(job["id"])
-        if st.sval is None or st.sval[0] != job["round"]:
-            b = self.secret_val_batch(job, job["round"])
-            st.sval = (job["round"], b, float(base.loss(b)))
-        return st.sval[2], float(trial.loss(st.sval[1]))
+    def secret_val(self, base, trial, job, rnd=None, st=None):
+        """(base loss, trial loss) on round `rnd`'s hidden sample (default: the current round)."""
+        rnd = job["round"] if rnd is None else rnd
+        st = st or self.st(job["id"])
+        sval = st.sval
+        if sval is None or sval[0] != rnd:
+            b = self.secret_val_batch(job, rnd)
+            sval = st.sval = (rnd, b, float(base.loss(b)))
+        return sval[2], float(trial.loss(sval[1]))
 
     # ---------- job lifecycle ----------
     def start_job(self, job):
@@ -231,7 +237,36 @@ class Coordinator:
             }
 
     def submit(self, tid, pub, raw: bytes, meta: dict):
-        """Validate one update. Returns (accepted, reason, credits)."""
+        """Validate one update. Returns (accepted, reason, credits).
+
+        The coordinator lock is held only to claim the lease and, after validation, to record
+        the result; decoding, the checks and the two held-out evaluations run outside it, so
+        leases and other submissions don't queue behind them (tools/loadtest.py). If the round
+        closes while an update is being checked, it gets the same "round already closed (no
+        penalty)" answer as one that arrived after the merge."""
+        with self.check_slots:  # also bounds how many decoded uploads are in memory at once
+            verdict = self._claim_and_check(tid, pub, raw)
+        if not isinstance(verdict, dict):
+            return verdict  # (False, reason, 0)
+        job, st, rnd = verdict["job"], verdict["st"], verdict["round"]
+        dn, v_base, v_new = verdict["checked"]
+        # Each update is kept on its own (as uploaded, so compact) for the robust merge.
+        ub = f"jobs/{job['id']}/upd/r{rnd}-{tid}.safetensors"
+        self.b.put(ub, raw)
+        with self.lock:
+            closed = job["round"] != rnd or job["status"] != "running" or self.state.get(job["id"]) is not st
+            if not closed:
+                return self._accept(job, st, tid, pub, ub, dn, v_base, v_new)
+        self._delete_blobs([ub])  # the round closed while this update was being checked
+        return False, "round already closed (no penalty)", 0
+
+    def _claim_and_check(self, tid, pub, raw):
+        """Claim the lease (locked), then run the checks (unlocked). Returns (False, reason, 0)
+        or, for an update that passed, {"job", "st", "round", "checked": (norm, base loss, new loss)}."""
+        try:
+            delta, bad = delta_codec.decode(raw), None  # old float16/float32 uploads and the compact q8 format
+        except Exception:
+            delta, bad = None, "update is not valid safetensors"
         with self.lock:
             job = next((j for j in self.s.all("jobs") if tid in self.st(j["id"]).leases), None)
             if not job:
@@ -244,69 +279,92 @@ class Coordinator:
             if lease["expires"] < time.time() - 60:
                 return False, "lease expired", 0
             stale = lease["round"] != job["round"] or job["status"] != "running"
-            try:
-                delta = delta_codec.decode(raw)  # old float16/float32 uploads and the compact q8 format
-            except Exception:
-                return False, "update is not valid safetensors", 0
-            base = self.base_model(job) if not stale else None
+            if bad:
+                return False, bad, 0
             if stale:
                 return False, "round already closed (no penalty)", 0
-            sd = weights.state(base)
-            if set(delta) - set(sd) or any(delta[k].shape != sd[k].shape for k in delta):
-                return False, "update does not match the model", 0
-            if any(not torch.isfinite(v).all() for v in delta.values()):
-                return False, "update contains NaN/inf", 0
-            dn = math.sqrt(sum(float((v ** 2).sum()) for v in delta.values()))
-            # Adam moves each weight by at most about lr per step, so real training at
-            # these settings can't move the weights further than this.
-            t = job["recipe"]["train"]
-            cap = 1.5 * t["lr"] * t["local_steps"] * math.sqrt(sum(v.numel() for v in delta.values()))
-            if dn > cap:
-                return False, f"update larger than training at these settings can produce ({dn:.2f} > {cap:.2f})", 0
-            if dn == 0:
-                return False, "empty update", 0
-            norms = job.get("norms", [])
-            if len(norms) >= 3:
-                med = sorted(norms)[len(norms) // 2]
-                if dn < 0.3 * med:  # honest training at these settings moves weights a predictable amount
-                    return False, f"update far smaller than real training produces ({dn:.3f} vs typical {med:.3f})", 0
-            if st.val is None or st.val[0] != job["round"]:
-                st.val = (job["round"], self.val_loss(base, job))
-            trial = models.build(job["recipe"]["arch"], job["recipe"]["config"])
-            trial.load_state_dict({k: sd[k] + delta.get(k, 0) for k in sd}, strict=False)
-            trial.eval()
-            v_new = self.val_loss(trial, job)
-            v_base = st.val[1]
-            if not v_new <= v_base * 1.03 + 0.12:  # slack: one fresh-Adam local run wobbles a nearly-converged model a little
-                return False, f"the model got worse on test data it never trained on (error {v_base:.3f} → {v_new:.3f}; lower is better)", 0
-            s_base, s_new = self.secret_val(base, trial, job)
-            if not s_new <= s_base * 1.03 + 0.12:  # same slack rule; numbers stay private so the hidden sample can't be probed
-                return False, "the model got worse on hidden test examples it never trained on (they change every round)", 0
-            # accept
-            job["norms"] = (norms + [round(dn, 5)])[-25:]
-            # Each update is kept on its own (as uploaded, so compact) for the robust merge.
-            ub = f"jobs/{job['id']}/upd/r{job['round']}-{tid}.safetensors"
-            self.b.put(ub, raw)
-            st.updates.append({"blob": ub, "pub": pub, "norm": round(dn, 6)})
-            st.count += 1
-            job["partial"] = {"round": job["round"], "count": st.count, "updates": list(st.updates),
-                              **({"blob": job["partial"]["blob"], "legacy": job["partial"].get("legacy", job["partial"]["count"])}
-                                 if st.sum is not None and (job.get("partial") or {}).get("blob") else {})}
-            credits = recipes.task_credits(job["recipe"])
-            if not self.ledger(pub, credits, "work", job["id"], dedup=f"work:{tid}"):
-                return False, "already credited", 0
-            recipes.spend(job, credits)
-            job["compute_flops"] = job.get("compute_flops", 0) + recipes.task_flops(job["recipe"])
-            if self.on_work:
-                self.on_work(job, credits, recipes.task_flops(job["recipe"]))
-            job["accepted"] = job.get("accepted", 0) + 1
-            job.setdefault("contributors", {})
-            fp = pub[:16]
-            job["contributors"][fp] = job["contributors"].get(fp, 0) + 1
-            self.s.put("jobs", job["id"], job)
-            self.maybe_close(job)
-            how = "got better" if v_new < v_base else "held steady"
-            return True, f"accepted: the model {how} on test data it never trained on (error {v_base:.3f} → {v_new:.3f}; lower is better)", credits
+            rnd = job["round"]
+            base = self.base_model(job)
+            norms = list(job.get("norms", []))
+        v = self._check(job, st, rnd, base, delta, norms)
+        return (False, v, 0) if isinstance(v, str) else {"job": job, "st": st, "round": rnd, "checked": v}
+
+    def _accept(self, job, st, tid, pub, ub, dn, v_base, v_new):
+        """Record an accepted update (caller holds the lock)."""
+        job["norms"] = (job.get("norms", []) + [round(dn, 5)])[-25:]
+        st.updates.append({"blob": ub, "pub": pub, "norm": round(dn, 6)})
+        st.count += 1
+        job["partial"] = {"round": job["round"], "count": st.count, "updates": list(st.updates),
+                          **({"blob": job["partial"]["blob"], "legacy": job["partial"].get("legacy", job["partial"]["count"])}
+                             if st.sum is not None and (job.get("partial") or {}).get("blob") else {})}
+        credits = recipes.task_credits(job["recipe"])
+        if not self.ledger(pub, credits, "work", job["id"], dedup=f"work:{tid}"):
+            return False, "already credited", 0
+        recipes.spend(job, credits)
+        job["compute_flops"] = job.get("compute_flops", 0) + recipes.task_flops(job["recipe"])
+        if self.on_work:
+            self.on_work(job, credits, recipes.task_flops(job["recipe"]))
+        job["accepted"] = job.get("accepted", 0) + 1
+        job.setdefault("contributors", {})
+        fp = pub[:16]
+        job["contributors"][fp] = job["contributors"].get(fp, 0) + 1
+        self.s.put("jobs", job["id"], job)
+        self.maybe_close(job)
+        how = "got better" if v_new < v_base else "held steady"
+        return True, f"accepted: the model {how} on test data it never trained on (error {v_base:.3f} → {v_new:.3f}; lower is better)", credits
+
+    @torch.no_grad()
+    def _check(self, job, st, rnd, base, delta, norms):
+        """The checks on one update against round `rnd`: a reason string if rejected, else
+        (norm, base loss, new loss). Reads only the round's cached state, so it runs unlocked."""
+        sd = weights.state(base)
+        if set(delta) - set(sd) or any(delta[k].shape != sd[k].shape for k in delta):
+            return "update does not match the model"
+        if any(not torch.isfinite(v).all() for v in delta.values()):
+            return "update contains NaN/inf"
+        dn = math.sqrt(sum(float((v ** 2).sum()) for v in delta.values()))
+        # Adam moves each weight by at most about lr per step, so real training at
+        # these settings can't move the weights further than this.
+        t = job["recipe"]["train"]
+        cap = 1.5 * t["lr"] * t["local_steps"] * math.sqrt(sum(v.numel() for v in delta.values()))
+        if dn > cap:
+            return f"update larger than training at these settings can produce ({dn:.2f} > {cap:.2f})"
+        if dn == 0:
+            return "empty update"
+        if len(norms) >= 3:
+            med = sorted(norms)[len(norms) // 2]
+            if dn < 0.3 * med:  # honest training at these settings moves weights a predictable amount
+                return f"update far smaller than real training produces ({dn:.3f} vs typical {med:.3f})"
+        val = st.val
+        if val is None or val[0] != rnd:
+            val = st.val = (rnd, self.val_loss(base, job))
+        trial = models.build(job["recipe"]["arch"], job["recipe"]["config"])
+        trial.load_state_dict({k: sd[k] + delta.get(k, 0) for k in sd}, strict=False)
+        trial.eval()
+        v_new = self.val_loss(trial, job)
+        v_base = val[1]
+        if not v_new <= v_base * 1.03 + 0.12:  # slack: one fresh-Adam local run wobbles a nearly-converged model a little
+            return f"the model got worse on test data it never trained on (error {v_base:.3f} → {v_new:.3f}; lower is better)"
+        s_base, s_new = self.secret_val(base, trial, job, rnd, st)
+        if not s_new <= s_base * 1.03 + 0.12:  # same slack rule; numbers stay private so the hidden sample can't be probed
+            return "the model got worse on hidden test examples it never trained on (they change every round)"
+        return dn, v_base, v_new
+
+    def _pool(self):
+        """Blob reads/deletes at merge time go out in parallel (one GCS round trip, not one per update)."""
+        if self._io is None:
+            with self.lock:
+                if self._io is None:
+                    self._io = ThreadPoolExecutor(max_workers=8, thread_name_prefix="hive-blobs")
+        return self._io
+
+    def _delete_blobs(self, names):
+        def rm(n):
+            try:
+                self.b.delete(n)
+            except Exception:
+                pass
+        list(self._pool().map(rm, names))
 
     def maybe_close(self, job, force=False):
         st = self.st(job["id"])
@@ -322,10 +380,12 @@ class Coordinator:
     def prune_rounds(self, job_id, latest):
         """Delete jobs/<id>/r<N>.safetensors older than the latest KEEP_ROUNDS rounds."""
         try:
+            old = []
             for name in self.b.list(f"jobs/{job_id}"):
                 m = re.fullmatch(r"jobs/.+/r(\d+)\.safetensors", name)
                 if m and int(m.group(1)) <= latest - self.KEEP_ROUNDS:
-                    self.b.delete(name)
+                    old.append(name)
+            list(self._pool().map(self.b.delete, old))
         except Exception as e:  # never let cleanup break a merge
             log.warning("pruning old rounds of %s failed: %s", job_id, e)
 
@@ -336,8 +396,7 @@ class Coordinator:
         base = self.base_model(job)
         sd = {k: v.clone() for k, v in weights.state(base).items()}
         ups = []
-        for u in st.updates:
-            raw = self.b.get(u["blob"])
+        for u, raw in zip(st.updates, self._pool().map(lambda u: self.b.get(u["blob"]), st.updates)):
             if raw is not None:
                 ups.append({"delta": delta_codec.decode(raw), "pub": u["pub"]})
         legacy = st.count - len(st.updates)
@@ -376,11 +435,7 @@ class Coordinator:
             if self.on_done:  # unspent credits go back to whoever put them in
                 self.on_done(job)
         job.pop("partial", None)
-        for u in st.updates:
-            try:
-                self.b.delete(u["blob"])
-            except Exception:
-                pass
+        self._delete_blobs([u["blob"] for u in st.updates])
         self.s.put("jobs", job["id"], job)
         for tid in list(st.leases):
             self._drop_lease(tid)

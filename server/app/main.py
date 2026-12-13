@@ -771,11 +771,19 @@ async def task(req: Request):
         return {"task": None, "retry_in": 600, "reason": "too many rejected updates recently; work resumes later"}
     ram_mb = float(o.get("ram_gb", 2)) * 1024
     archs = [a for a in o.get("archs", []) if a in recipes.LIMITS] or None
-    j = coord.pick_job(ram_mb, exclude=set(o.get("skip_jobs", [])), archs=archs)
-    if not j:
-        return {"task": None, "retry_in": 60}
-    t = coord.lease(j, pub)
-    t = json.dumps(await asyncio.to_thread(add_blob_src, t) if SIGNED_URLS else add_blob_src(t))
+    r = await asyncio.to_thread(_hand_out, pub, ram_mb, set(o.get("skip_jobs", [])), archs)
+    return r or {"task": None, "retry_in": 60}
+
+
+def _hand_out(pub, ram_mb, exclude, archs):
+    """Pick a project and lease a piece of it. Runs in a thread, never on the event loop: the
+    coordinator lock may be held by a submission being recorded or a round being merged."""
+    with coord.lock:
+        j = coord.pick_job(ram_mb, exclude=exclude, archs=archs)
+        if not j:
+            return None
+        t = coord.lease(j, pub)
+    t = json.dumps(add_blob_src(t))
     return {"task": t, "sig": SERVER_KEY.sign(t.encode())}
 
 
@@ -1328,6 +1336,10 @@ def still_leader() -> bool:
 
 @app.on_event("startup")
 async def _bg():
+    # asyncio.to_thread's default pool is cpu_count+4 threads (5-6 on Cloud Run); submissions,
+    # leases and checks all use it, so give it room to queue on the coordinator lock.
+    from concurrent.futures import ThreadPoolExecutor
+    asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(max_workers=48, thread_name_prefix="hive-io"))
     claim_leader()
 
     async def resume_checks():  # proposals whose checks a restart interrupted
@@ -1354,7 +1366,7 @@ async def _bg():
         reloaded = False
         while True:
             await asyncio.sleep(30)
-            if not still_leader():
+            if not await asyncio.to_thread(still_leader):  # a fresh read waits for queued writes
                 continue
             if not reloaded and time.time() - STARTED > 75:
                 # the copy we replaced has stopped writing by now; pick up anything it saved after we started
@@ -1375,6 +1387,13 @@ async def _bg():
             except Exception as e:  # keep the loop alive
                 print("tick error:", type(e).__name__, e)
     asyncio.create_task(loop())
+
+
+@app.on_event("shutdown")
+async def _flush_store():
+    """Cloud Run sends SIGTERM and allows ~10 s: write out changes still queued for Firestore."""
+    if not await asyncio.to_thread(store.flush, 8.0):
+        print("store: shutdown flush timed out with", store.pending(), "documents unwritten")
 
 
 # ---------------- downloads ----------------
