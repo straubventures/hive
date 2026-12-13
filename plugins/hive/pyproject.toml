@@ -1,0 +1,10 @@
+# Lets Claude Code start the Hive MCP server with `uv run --frozen` from the committed uv.lock.
+[project]
+name = "hive-claude-plugin"
+version = "0.2.0"
+description = "Claude Code plugin for Hive: runs the hivenet MCP server."
+requires-python = ">=3.10"
+dependencies = ["hivenet==0.2.0"]
+
+[tool.uv]
+package = false

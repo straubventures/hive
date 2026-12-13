@@ -2,9 +2,10 @@
 FROM python:3.12-slim
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 OTEL_SDK_DISABLED=true
 WORKDIR /srv
-RUN pip install --no-cache-dir torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu
-COPY server/requirements.txt server/requirements.txt
-RUN pip install --no-cache-dir -r server/requirements.txt
+# requirements.lock pins every package with hashes (CPU torch from the PyTorch index); regenerate with the
+# command at its top after editing server/requirements.txt or server/requirements.in.
+COPY server/requirements.lock server/requirements.lock
+RUN pip install --no-cache-dir --require-hashes --no-deps -r server/requirements.lock
 COPY core core
 COPY worker worker
 COPY server server

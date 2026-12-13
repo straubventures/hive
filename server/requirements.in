@@ -1,0 +1,4 @@
+# Input for requirements.lock (the Docker image installs from the lock with --require-hashes).
+# CPU-only torch comes from the PyTorch index; everything else from PyPI.
+torch==2.15.0+cpu
+-r requirements.txt
