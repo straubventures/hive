@@ -339,6 +339,19 @@
 
   if (params.has('debug')) window.__hiveTab = { crash: () => engine && engine.worker.onerror(new Event('error')), hang: () => { lastHeard = 0; } };
 
+  // The server sizes each piece to this device (its measured speed from earlier pieces), so the
+  // estimate comes from the server until this piece's own steps give a better one.
+  function pieceSize(task) {
+    if (!task.steps) return '';
+    return ` · ${task.steps} steps, ` + (task.speed_measured && task.eta_s ? `about ${fmtSecs(task.eta_s)} on this device` : 'first piece here: measuring this device\'s speed');
+  }
+  function fmtSecs(s) { return s >= 90 ? `${Math.round(s / 60)} min` : `${Math.max(1, Math.round(s))}s`; }
+  function secsToGo(task, f, elapsed) {
+    const measured = elapsed / f - elapsed;  // from this piece's steps so far
+    if (f >= 0.15 || !task.speed_measured || !task.eta_s) return measured;
+    return Math.max(1, task.eta_s * (1 - f) * (1 - f / 0.15) + measured * (f / 0.15));  // early steps are noisy: lean on the server's estimate
+  }
+
   function trainInWorker(task, weights, shard) {
     return new Promise((resolve, reject) => {
       handler = (m) => {
@@ -350,7 +363,7 @@
           patience(true);
           const f = m.step / m.of;
           $('#tab-bar').style.width = (100 * f) + '%';
-          $('#tab-progress').textContent = `step ${m.step} of ${m.of} · ${Math.round(m.elapsed)}s` + (f < 1 ? ` · about ${Math.max(1, Math.round(m.elapsed / f - m.elapsed))}s to go` : '');
+          $('#tab-progress').textContent = `step ${m.step} of ${m.of} · ${Math.round(m.elapsed)}s` + (f < 1 ? ` · about ${fmtSecs(secsToGo(task, f, m.elapsed))} to go` : '');
           showEarning(task, f, m.loss);
         } else if (m.type === 'done') { handler = null; resolve(m); }
         else if (m.type === 'error') {
@@ -375,12 +388,12 @@
         const be = backend || FORCED || REMEMBERED || 'webgl';
         const hi = await HiveID.signedFetch('/api/worker/hello', { offer: { cores: Math.max(1, Math.floor((navigator.hardwareConcurrency || 2) / 2)), ram_gb: 1, gpu: be !== 'cpu', client: 'tab' }, ref: localStorage.getItem('hive_ref') || undefined });
         showInvites(hi);
-        const r = await HiveID.signedFetch('/api/worker/task', { ram_gb: 1.5, archs: be === 'cpu' ? ['small-cnn'] : [] });
+        const r = await HiveID.signedFetch('/api/worker/task', { ram_gb: 1.5, archs: be === 'cpu' ? ['small-cnn'] : [], sizing: 1 }); // we run task.steps
         if (!r.task) { setState('Waiting', r.reason || 'no work right now'); await sleep((r.retry_in || 60) * 1000); continue; }
         if (!await HiveID.verifyServer(serverPub, r.task, r.sig)) throw new Error('task signature invalid; refusing it');
         const task = JSON.parse(r.task);
         current = task;
-        $('#tab-job').innerHTML = `<a href="/model.html?id=${encodeURIComponent(task.job_id)}">${esc(task.title)}</a> · round ${task.round} · worth ${fmt(task.credits, 2)} credits`;
+        $('#tab-job').innerHTML = `<a href="/model.html?id=${encodeURIComponent(task.job_id)}">${esc(task.title)}</a> · round ${task.round} · worth ${fmt(task.credits, 2)} credits` + pieceSize(task);
         setState('Downloading', task.title);
         const dl = { got: 0, total: 0, show() { setState('Downloading', `the model and a slice of its data · ${mb(this.got)}${this.total ? ' of ' + mb(this.total) : ''}`); if (this.total) $('#tab-bar').style.width = (100 * this.got / this.total) + '%'; } };
         const t0 = performance.now();

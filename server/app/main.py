@@ -855,14 +855,15 @@ async def task(req: Request):
         return {"task": None, "retry_in": 600, "reason": "too many rejected updates recently; work resumes later"}
     ram_mb = float(o.get("ram_gb", 2)) * 1024
     archs = [a for a in o.get("archs", []) if a in recipes.LIMITS] or None
-    r = await asyncio.to_thread(_hand_out, pub, ram_mb, set(o.get("skip_jobs", [])), archs)
+    sized = bool(o.get("sizing"))  # the client runs the piece's own "steps" (older apps: the recipe's)
+    r = await asyncio.to_thread(_hand_out, pub, ram_mb, set(o.get("skip_jobs", [])), archs, sized, w)
     return r or {"task": None, "retry_in": 60}
 
 
 ROUND_FULL = {"task": None, "retry_in": 20, "reason": "every round has all the pieces it needs right now; the next one opens shortly"}
 
 
-def _hand_out(pub, ram_mb, exclude, archs):
+def _hand_out(pub, ram_mb, exclude, archs, sized=False, w=None):
     """Pick a project and lease a piece of it. Runs in a thread, never on the event loop: the
     project's lock may be held by a submission being recorded or a round being merged.
     `pick_job` takes no lock (and answers at once when every round is full); `lease` re-checks the
@@ -873,7 +874,7 @@ def _hand_out(pub, ram_mb, exclude, archs):
         j = coord.pick_job(ram_mb, exclude=exclude, archs=archs, info=info)
         if not j:
             return dict(ROUND_FULL) if info.get("full") else None
-        t = coord.lease(j, pub)
+        t = coord.lease(j, pub, sized=sized, w=w)
         if t is not None:
             break
     else:

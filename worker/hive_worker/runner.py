@@ -319,7 +319,7 @@ class Worker:
                     self.set("waiting", "daily bandwidth limit reached"); time.sleep(60); continue
                 self.set("asking", "looking for work")
                 skip = {k: v for k, v in skip.items() if v > time.time()}
-                r = self.c.post("/api/worker/task", {"ram_gb": s["ram_gb"], "skip_jobs": list(skip)})
+                r = self.c.post("/api/worker/task", {"ram_gb": s["ram_gb"], "skip_jobs": list(skip), "sizing": 1})  # we run task["steps"]
                 if not r.get("task"):
                     self.set("waiting", r.get("reason") or "no work right now"); time.sleep(r.get("retry_in", 60)); continue
                 if not signing.verify(self.server_pub, r["task"].encode(), r["sig"]):

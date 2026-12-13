@@ -277,7 +277,7 @@ async function train({ task, weights, shard, micro }) {
   const opt = tf.train.adam(tr.lr, 0.9, 0.95, 1e-8);
   const vars = Object.values(P);
   const rand = rng(task.seed);
-  const n = tr.local_steps, losses = [];
+  const n = task.steps || tr.local_steps, losses = []; // sized to this device by the server
   const t0 = performance.now();
   let busy = 0, winStart = performance.now(), winBusy = 0;
   for (let step = 0; step < n; step++) {

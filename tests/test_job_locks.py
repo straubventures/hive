@@ -23,7 +23,7 @@ def test_threads_hammering_several_projects_keep_the_exactly_once_rules(monkeypa
     credits_before = {p: (main.store.get("workers", p) or {}).get("work_credits", 0) for p in pubs}
     each = recipes.task_credits(jobs[0]["recipe"])
 
-    def fast_check(job, st, rnd, base, delta, norms):
+    def fast_check(job, st, rnd, base, delta, norms, steps=None):
         time.sleep(random.random() * 0.003)  # widen the window between claim and record
         return 0.01, 1.0, 0.99
     monkeypatch.setattr(co, "_check", fast_check)
@@ -32,8 +32,8 @@ def test_threads_hammering_several_projects_keep_the_exactly_once_rules(monkeypa
     rec = threading.Lock()
     real_lease = co.lease
 
-    def lease(job, pub):
-        t = real_lease(job, pub)
+    def lease(job, pub, **kw):
+        t = real_lease(job, pub, **kw)
         if t:
             with rec:
                 issued.append((t["job_id"], t["round"], t["task_id"]))

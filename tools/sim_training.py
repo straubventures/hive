@@ -10,6 +10,8 @@ see whether merged rounds keep up with the best updates.
     .venv/bin/python tools/sim_training.py                 # compare outer optimisers
     .venv/bin/python tools/sim_training.py --codec         # compare upload formats
     .venv/bin/python tools/sim_training.py --byzantine     # one attacker among the workers
+    .venv/bin/python tools/sim_training.py --fleet         # mixed fast/slow fleet: fixed vs sized pieces
+    .venv/bin/python tools/sim_training.py --norms         # how a delta's size grows with local steps
 
 Text: the first two tinystories shards in server/.data if present, else a built-in
 synthetic story generator (so it runs anywhere). Everything is seeded; two runs give
@@ -121,6 +123,88 @@ def summary(name, hist):
     return f"{name:34s} final merged {hist[-1][3]:.3f}  mean(merged - best update) {gap:+.3f}"
 
 
+# ---------- mixed fleet: fixed-size pieces vs pieces sized to each computer ----------
+# Event-driven, on simulated seconds, following the coordinator's rules: a computer asks when
+# idle; it gets a piece while accepted + live pieces < round_cap (updates_per_round + 25%),
+# else waits for the next round; the round merges at updates_per_round accepted pieces; pieces
+# still out then are wasted (SKIP_ROUND). Speeds are steps/s on this model (true speed = what
+# the server's exponential average converges to), with +-10% per-piece noise and a fixed
+# per-piece overhead (download + upload).
+FLEET = [("gpu desktop", 16.0), ("desktop", 8.0), ("laptop", 3.0), ("old laptop", 1.5), ("tab", 0.6), ("phone", 0.3)]
+FLEET_UPR, FLEET_OVERHEAD = 6, 3.0
+FLEET_TARGET = {"app": 30.0, "tab": 20.0}  # scaled down from the server's 180 s / 120 s (same shape, cheaper sim)
+FLEET_BOUNDS = (10, 160)                  # recipes.step_bounds for local_steps 40: n/4 .. 4n
+
+
+def fleet(budget_s, sized, merge_kw=None, seed=0, quiet=False):
+    train_txt, val_txt = corpus()
+    T = RECIPE["config"]["block_size"]
+    pieces = [data.TextShard(train_txt[i * 50_000:(i + 1) * 50_000], T) for i in range(12)]
+    vs = data.TextShard(val_txt, T)
+    vb = [vs.batch(32, torch.Generator().manual_seed(1234), "cpu") for _ in range(4)]
+    check = [vs.batch(16, torch.Generator().manual_seed(1), "cpu")]
+    torch.manual_seed(seed)
+    sd = {k: v.clone() for k, v in weights.state(models.build(RECIPE["arch"], RECIPE["config"])).items()}
+    mom, tr, rng = {}, RECIPE["train"], random.Random(seed)
+    cap = FLEET_UPR + max(1, math.ceil(FLEET_UPR * 0.25))
+    rnd, now, cursor, ups, live = 0, 0.0, 0, [], {}   # live: worker -> (finish time, round, steps)
+    idle_since = {w: 0.0 for w in range(len(FLEET))}
+    stats = {"rounds": 0, "accepted": 0, "steps_used": 0, "steps_wasted": 0, "idle_s": 0.0}
+    curve = [(0.0, vloss(sd, vb))]
+    while now < budget_s:
+        for w, (name, speed) in enumerate(FLEET):  # idle computers ask for a piece
+            if w in live or sum(1 for f in live.values() if f[1] == rnd) + len(ups) >= cap:
+                continue
+            if sized:
+                target = FLEET_TARGET["tab" if name in ("tab", "phone") else "app"]
+                steps = int(max(FLEET_BOUNDS[0], min(FLEET_BOUNDS[1], (target - FLEET_OVERHEAD) * speed)))
+            else:
+                steps = tr["local_steps"]
+            stats["idle_s"] += now - idle_since[w]
+            live[w] = (now + FLEET_OVERHEAD + steps / (speed * rng.uniform(0.9, 1.1)), rnd, steps)
+        w = min(live, key=lambda k: live[k][0])  # next piece to finish
+        now, (_, prnd, steps) = live[w][0], live.pop(w)
+        idle_since[w] = now
+        if now > budget_s:
+            break
+        if prnd != rnd:
+            stats["steps_wasted"] += steps
+            continue
+        d = local_train(sd, pieces[cursor % len(pieces)], seed * 1000 + cursor, {**tr, "local_steps": steps})
+        cursor += 1
+        if vloss({k: sd[k] + d.get(k, 0) for k in sd}, check) <= vloss(sd, check) * 1.03 + 0.12:
+            ups.append({"delta": d, "pub": f"w{w}", **({"steps": steps} if sized else {})})
+            stats["accepted"] += 1; stats["steps_used"] += steps
+        else:
+            stats["steps_wasted"] += steps
+        if len(ups) >= FLEET_UPR:
+            agg, _ = merge.aggregate(ups, **(merge_kw or {}))
+            sd, mom, _ = merge.outer_step(sd, agg, mom, merge.DEFAULT_OUTER, score=lambda s_: vloss(s_, check))
+            rnd += 1; ups = []; stats["rounds"] += 1
+            curve.append((now, vloss(sd, vb)))
+            if not quiet:
+                print(f"  t={now:6.1f}s round {rnd:2d}  merged {curve[-1][1]:.3f}", flush=True)
+    stats["final"] = curve[-1][1]
+    return curve, stats
+
+
+def loss_at(curve, t):
+    return [l for (tt, l) in curve if tt <= t][-1]
+
+
+def norms_table():
+    """Size (L2 norm) of an honest delta vs local steps, from the same partly trained model."""
+    train_txt, _ = corpus()
+    sh = [data.TextShard(train_txt[i * 50_000:(i + 1) * 50_000], RECIPE["config"]["block_size"]) for i in range(4)]
+    torch.manual_seed(0)
+    sd = {k: v.clone() for k, v in weights.state(models.build(RECIPE["arch"], RECIPE["config"])).items()}
+    d = local_train(sd, sh[0], 1, {**RECIPE["train"], "local_steps": 80})
+    sd = {k: sd[k] + d.get(k, 0) for k in sd}
+    for s in (10, 20, 40, 80, 160):
+        n = sum(merge._norm(local_train(sd, sh[i % 4], 100 + i, {**RECIPE["train"], "local_steps": s})) for i in range(3)) / 3
+        print(f"  {s:4d} steps  norm {n:6.3f}  norm/sqrt(steps) {n / math.sqrt(s):.3f}  norm/steps {n / s:.4f}")
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--rounds", type=int, default=12)
@@ -128,10 +212,27 @@ if __name__ == "__main__":
     ap.add_argument("--codec", action="store_true")
     ap.add_argument("--byzantine", action="store_true")
     ap.add_argument("--quiet", action="store_true")
+    ap.add_argument("--fleet", action="store_true")
+    ap.add_argument("--norms", action="store_true")
+    ap.add_argument("--budget", type=float, default=300.0, help="simulated seconds for --fleet")
     a = ap.parse_args()
     t0 = time.time()
     out = []
-    if a.codec:
+    if a.norms:
+        norms_table()
+    elif a.fleet:
+        variants = [("fixed 40-step pieces (before)", False, {}),
+                    ("sized, unweighted, raw-size clip", True, {"weighted": False, "norm_exp": 0.0}),
+                    ("sized, step-weighted, raw-size clip", True, {"norm_exp": 0.0}),
+                    ("sized, step-weighted, per-step clip", True, {"norm_exp": 1.0}),
+                    ("sized, step-weighted, sqrt clip (new)", True, {})]
+        for name, sized, kw in variants:
+            print(name)
+            c, st = fleet(a.budget, sized, kw, quiet=a.quiet)
+            out.append(f"{name:40s} loss @{a.budget / 2:.0f}s {loss_at(c, a.budget / 2):.3f}  @{a.budget:.0f}s {st['final']:.3f}  "
+                       f"rounds {st['rounds']:2d}  pieces {st['accepted']:3d}  steps merged {st['steps_used']:5d}  "
+                       f"wasted {st['steps_wasted'] / max(1, st['steps_used'] + st['steps_wasted']):.0%}")
+    elif a.codec:
         for name, codec in [("float16 (old)", None), ("int8 per-block", {}), ("int8 + top-10% + error feedback", {"topk": 0.1, "ef": True})]:
             print(name)
             h, b, f = run(a.rounds, a.workers, merge.DEFAULT_OUTER, codec=codec, quiet=a.quiet)

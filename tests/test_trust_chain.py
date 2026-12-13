@@ -195,7 +195,7 @@ def test_round_closing_during_a_check_is_no_penalty_and_leases_are_not_blocked()
     co, real = main.coord, main.coord._check
     seen = {}
 
-    def slow_check(*a):
+    def slow_check(*a, **kw):
         st = co.st(j["id"]); base = co.base_model(j)
         st.sum = {k: torch.zeros_like(x) for k, x in base.state_dict().items()}; st.count = 1
 

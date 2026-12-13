@@ -128,8 +128,8 @@ def validate(r: dict) -> dict:
     cfg_in, tr_in = r.get("config") or {}, r.get("train") or {}
     if set(cfg_in) - set(LIMITS[arch]):
         raise RecipeError(f"unknown config fields: {sorted(set(cfg_in) - set(LIMITS[arch]))}")
-    if set(tr_in) - set(TRAIN_LIMITS):
-        raise RecipeError(f"unknown train fields: {sorted(set(tr_in) - set(TRAIN_LIMITS))}")
+    if set(tr_in) - set(TRAIN_LIMITS) - set(STEP_FIELDS):
+        raise RecipeError(f"unknown train fields: {sorted(set(tr_in) - set(TRAIN_LIMITS) - set(STEP_FIELDS))}")
     cfg = {k: _num(cfg_in[k], lo, hi, k, isinstance(lo, int) and k != "dropout")
            for k, (lo, hi) in LIMITS[arch].items() if k in cfg_in}
     defaults = {"lr": 3e-4, "batch_size": 16, "local_steps": 100, "rounds": 50,
@@ -137,6 +137,12 @@ def validate(r: dict) -> dict:
     tr = {}
     for k, (lo, hi) in TRAIN_LIMITS.items():
         tr[k] = _num(tr_in.get(k, defaults[k]), lo, hi, k, isinstance(lo, int))
+    for k in STEP_FIELDS:  # optional: per-piece step bounds for sized pieces (step_bounds)
+        if k in tr_in:
+            lo, hi = TRAIN_LIMITS["local_steps"]
+            tr[k] = _num(tr_in[k], lo, hi, k, True)
+    if tr.get("min_steps", 0) > tr["local_steps"] or tr.get("max_steps", 10**9) < tr["local_steps"]:
+        raise RecipeError("min_steps <= local_steps <= max_steps")
     if arch == "tiny-gpt" and cfg.get("n_embd", 256) % cfg.get("n_head", 4):
         raise RecipeError("n_embd must be divisible by n_head")
     ds = r.get("dataset")
@@ -157,19 +163,51 @@ def param_count(r: dict) -> int:
     return ch * w * 9 + w + 2 * w * w * 9 + 2 * w + 2 * w * (s // 4) ** 2 * 128 + 128 + 128 * k + k
 
 
-def task_flops(r: dict) -> float:
-    """Server-computed work for one task (never self-reported): ~6 x MACs per example."""
+# ---- piece sizing (DiLoCo-style: every computer gets a piece that fits it) ----
+# A piece is `local_steps` steps by default; the server may size it anywhere within
+# step_bounds() so it should take about PIECE_TARGET_S on the computer asking (measured speed).
+STEP_FIELDS = ("min_steps", "max_steps")
+
+
+def step_bounds(r: dict) -> tuple[int, int]:
+    """(min, max) local steps per piece. Recipe fields min_steps/max_steps if set, else
+    local_steps/4 .. local_steps*4, inside TRAIN_LIMITS["local_steps"]."""
+    t = r["train"]
+    lo_lim, hi_lim = TRAIN_LIMITS["local_steps"]
+    n = int(t["local_steps"])
+    lo = int(t.get("min_steps") or max(lo_lim, n // 4))
+    hi = int(t.get("max_steps") or min(hi_lim, n * 4))
+    lo, hi = max(lo_lim, min(lo, n)), min(hi_lim, max(hi, n))
+    return lo, hi
+
+
+def piece_steps(r: dict, steps=None) -> int:
+    """The steps a piece is worth: `steps` (what was done, already bounded by the lease)
+    or the recipe's local_steps."""
+    return int(steps) if steps else int(r["train"]["local_steps"])
+
+
+def step_flops(r: dict) -> float:
+    """Server-computed work for one local step (never self-reported)."""
+    return task_flops(r, 1)
+
+
+def task_flops(r: dict, steps=None) -> float:
+    """Server-computed work for one task (never self-reported): ~6 x MACs per example.
+    `steps`: local steps of this piece (default: the recipe's local_steps)."""
     t, c = r["train"], r["config"]
     if r["arch"] == "tiny-gpt":
         macs = param_count(r) * c.get("block_size", 256)
     else:
         w, s, ch = c.get("width", 32), c.get("size", 28), c.get("channels", 1)
         macs = ch * w * 9 * s * s + 2 * w * w * 9 * (s // 2) ** 2 + param_count(r)
-    return 6.0 * macs * t["batch_size"] * t["local_steps"]
+    return 6.0 * macs * t["batch_size"] * piece_steps(r, steps)
 
 
-def task_credits(r: dict) -> float:
-    return round(max(task_flops(r) / FLOPS_PER_CREDIT, 0.05), 3)
+def task_credits(r: dict, steps=None) -> float:
+    """Credits for one piece: proportional to its steps x tokens per batch, so the credits per
+    unit of work are the same whatever size the piece was."""
+    return round(max(task_flops(r, steps) / FLOPS_PER_CREDIT, 0.05), 3)
 
 
 def job_cost(r: dict) -> float:

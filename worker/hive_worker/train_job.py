@@ -42,7 +42,7 @@ def main(d: Path):
     gen = torch.Generator().manual_seed(int(t["seed"]))
     opt = torch.optim.AdamW(m.parameters(), lr=tr["lr"], weight_decay=0.01, betas=(0.9, 0.95))
     t0, losses, last_write = time.time(), [], 0.0
-    n = tr["local_steps"]
+    n = int(t.get("steps") or tr["local_steps"])  # sized to this computer by the server; older servers: the recipe's
     for step in range(n):
         warm = min(1.0, (step + 1) / max(1, n // 10))
         for g in opt.param_groups:

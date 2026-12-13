@@ -35,6 +35,26 @@ SKIPS = (SKIP_ROUND, SKIP_EXPIRED, SKIP_PAUSED)
 # which one failed, or giving numbers, would let someone probe the hidden sample.
 REJECT_WORSE = "the model didn't improve on test data it never trained on"
 
+# ---------- piece sizing (DiLoCo-style) ----------
+# Each piece is sized to the computer asking so it should finish in about PIECE_TARGET_S
+# (TAB_TARGET_S for a browser tab: phones are tabs and get the shorter target), by scaling its
+# local steps within recipes.step_bounds(). Speed is measured per key from accepted pieces
+# (FLOP/s, so it carries over between projects of different sizes) and kept as an exponential
+# average in the worker record ("speed": {"flops_s", "overhead_s", "n"}; nothing identifying).
+# Only clients that say they honour the size ("sizing": 1 when asking for a task) get sized
+# pieces; older apps keep getting the recipe's local_steps and the old 20-minute deadline.
+PIECE_TARGET_S = 180
+TAB_TARGET_S = 120
+SPEED_EMA = 0.3          # weight of the newest measurement
+DEADLINE_SLACK = 3.0     # deadline = max(expected x slack, expected + DEADLINE_PAD_S), at most LEASE_S
+DEADLINE_PAD_S = 300
+MIN_LEASE_S = 300
+# First-piece guesses before anything is measured (deliberately low: a slow first piece is the
+# costly mistake; one accepted piece replaces the guess). FLOP/s per offered core / with a GPU.
+PRIOR_CORE_FLOPS = {"app": 1.5e10, "tab": 4e9}
+PRIOR_GPU_FLOPS = {"app": 1.5e11, "tab": 1.5e10}
+PRIOR_OVERHEAD_S = {"app": 10.0, "tab": 20.0}
+
 # Accepted pieces per member and project live in sharded docs ("contrib/<job>--<nn>": {member
 # prefix: count}), not in the job doc, which would pass Firestore's 1 MiB limit at ~20k members.
 # The job keeps the distinct count and the top TOP_CONTRIBUTORS. 64 shards hold ~2M members.
@@ -349,9 +369,74 @@ class Coordinator:
                                        if j.get("status") == "running" and j.get("kind") != "ops"
                                        and recipes.credits_left(j) <= 0})
 
-    def lease(self, job, pub):
+    @staticmethod
+    def prior_speed(offer):
+        """(FLOP/s, overhead s) guessed from an offer, before anything is measured."""
+        o = offer or {}
+        kind = "tab" if o.get("client") == "tab" else "app"
+        f = max(1, int(o.get("cores") or 1)) * PRIOR_CORE_FLOPS[kind] + (PRIOR_GPU_FLOPS[kind] if o.get("gpu") else 0)
+        return f, PRIOR_OVERHEAD_S[kind]
+
+    def size_piece(self, job, w, sized=True):
+        """{"steps", "eta_s", "lease_s", "measured"} for a piece of `job` for worker record `w`.
+        Unsized (an older app): the recipe's local_steps and the old LEASE_S deadline."""
+        r = job["recipe"]
+        offer = (w or {}).get("offer") or {}
+        sp = (w or {}).get("speed") or {}
+        measured = bool(sp.get("flops_s"))
+        flops_s, over = (float(sp["flops_s"]), float(sp.get("overhead_s", 0))) if measured else self.prior_speed(offer)
+        target = TAB_TARGET_S if offer.get("client") == "tab" else PIECE_TARGET_S
+        over = max(0.0, min(over, target / 2))
+        per_step = recipes.step_flops(r)
+        if sized:
+            lo, hi = recipes.step_bounds(r)
+            steps = int(max(lo, min(hi, (target - over) * flops_s / per_step)))
+        else:
+            steps = int(r["train"]["local_steps"])
+        eta = over + steps * per_step / flops_s
+        lease_s = LEASE_S
+        if sized and measured:
+            lease_s = int(min(LEASE_S, max(MIN_LEASE_S, eta * DEADLINE_SLACK, eta + DEADLINE_PAD_S)))
+        return {"steps": steps, "eta_s": int(math.ceil(eta)), "lease_s": lease_s, "measured": measured}
+
+    @staticmethod
+    def done_steps(lease, recipe, meta):
+        """Steps to pay and weight a piece by: what the worker reports doing, never more than was
+        leased (old apps run the recipe's local_steps, which is also what they were leased)."""
+        leased = int(lease.get("steps") or recipe["train"]["local_steps"])
+        try:
+            rep = int((meta or {}).get("steps") or 0)
+        except (TypeError, ValueError):
+            rep = 0
+        return max(1, min(rep, leased)) if rep > 0 else leased
+
+    def note_speed(self, pub, recipe, steps, lease, meta, now=None):
+        """Fold one accepted piece into the key's measured speed (caller holds _workers_lock)."""
+        issued = lease.get("issued")
+        if not issued:
+            return
+        wall = max(0.1, (now or time.time()) - issued)
+        try:
+            train = float((meta or {}).get("seconds") or 0)
+        except (TypeError, ValueError):
+            train = 0.0
+        train = wall if not 0 < train <= wall else max(train, 0.05 * wall)
+        w = self.s.get("workers", pub)
+        if not w:
+            return
+        f, o = steps * recipes.step_flops(recipe) / train, min(wall - train, 600.0)
+        sp = w.get("speed") or {}
+        if sp.get("flops_s"):
+            f = (1 - SPEED_EMA) * sp["flops_s"] + SPEED_EMA * f
+            o = (1 - SPEED_EMA) * sp.get("overhead_s", o) + SPEED_EMA * o
+        # 3 significant figures: enough to size pieces, too coarse to tell machines apart
+        w["speed"] = {"flops_s": float(f"{f:.3g}"), "overhead_s": round(o, 1), "n": int(sp.get("n", 0)) + 1}
+        self.s.put("workers", pub, w)
+
+    def lease(self, job, pub, sized=False, w=None):
         """Hand out one piece of `job`, or None if it can't take one any more (its round filled
-        up or it stopped since `pick_job` looked; the caller picks again)."""
+        up or it stopped since `pick_job` looked; the caller picks again). `sized`: the client
+        honours the piece's "steps" (size_piece); `w`: the worker record (read if not given)."""
         with self.job_lock(job["id"]):
             st = self.st(job["id"])
             if job.get("status") != "running" or self.done_or_checking(st) + self.live_leases(st, job, time.time()) >= self.round_cap(job):
@@ -363,15 +448,22 @@ class Coordinator:
             job["cursor"] += 1
             self.s.put("jobs", job["id"], job)
             tid = self.new_tid(job["id"], job["round"], pub)
-            st.leases[tid] = {"id": tid, "job": job["id"], "pub": pub, "round": job["round"], "expires": time.time() + LEASE_S, "shard": shard["sha256"]}
+            size = self.size_piece(job, w if w is not None else self.s.get("workers", pub), sized)
+            now = time.time()
+            st.leases[tid] = {"id": tid, "job": job["id"], "pub": pub, "round": job["round"], "expires": now + size["lease_s"],
+                              "shard": shard["sha256"], "steps": size["steps"], "issued": round(now, 2)}
             self.s.put("leases", tid, st.leases[tid])
             return {
                 "task_id": tid, "job_id": job["id"], "title": job["title"], "round": job["round"],
                 "recipe": job["recipe"], "data_kind": ds["kind"],
                 "shard": {"sha256": shard["sha256"], "url": f"/api/blob/{shard['blob']}", "size": shard["size"]},
                 "weights": {"sha256": job["weights_sha"], "url": f"/api/blob/{job['weights_blob']}"},
-                "seed": secrets.randbits(31), "expires": int(time.time() + LEASE_S),
-                "credits": recipes.task_credits(job["recipe"]),
+                "seed": secrets.randbits(31), "expires": int(now + size["lease_s"]),
+                # Local steps for this piece (sized to this computer; older apps ignore it and run
+                # recipe.train.local_steps, which is what they are leased), the expected seconds
+                # from this key's measured speed, and the credits for the full piece.
+                "steps": size["steps"], "eta_s": size["eta_s"], "speed_measured": size["measured"],
+                "credits": recipes.task_credits(job["recipe"], size["steps"]),
                 # Upload format the worker should use (hive_core.delta_codec). Old workers ignore
                 # this and send float16; both are accepted.
                 "upload": {"codec": delta_codec.CODEC, "topk": UPLOAD_TOPK, "error_feedback": True},
@@ -386,7 +478,7 @@ class Coordinator:
         closes while an update is being checked, it gets the same "round already closed (no
         penalty)" answer as one that arrived after the merge."""
         with self.check_slots:  # also bounds how many decoded uploads are in memory at once
-            verdict = self._claim_and_check(tid, pub, raw)
+            verdict = self._claim_and_check(tid, pub, raw, meta)
         if not isinstance(verdict, dict):
             return verdict  # (False, reason, 0)
         job, st, rnd = verdict["job"], verdict["st"], verdict["round"]
@@ -401,14 +493,15 @@ class Coordinator:
                     st.checking -= 1; released = True
                     closed = job["round"] != rnd or job["status"] != "running" or self.state.get(job["id"]) is not st
                     if not closed:
-                        return self._accept(job, st, tid, pub, ub, dn, v_base, v_new)
+                        return self._accept(job, st, tid, pub, ub, dn, v_base, v_new,
+                                            steps=verdict["steps"], lease=verdict["lease"], meta=meta)
         finally:
             if not released:
                 self._release_check(job, st)
         self._delete_blobs([ub])  # the round closed while this update was being checked
         return False, SKIP_PAUSED if job["status"] == "paused" and job["round"] == rnd else SKIP_ROUND, 0
 
-    def _claim_and_check(self, tid, pub, raw):
+    def _claim_and_check(self, tid, pub, raw, meta=None):
         """Claim the lease (locked), then run the checks (unlocked). Returns (False, reason, 0)
         or, for an update that passed, {"job", "st", "round", "checked": (norm, base loss, new loss)}."""
         job = next((j for j in self.s.all("jobs") if tid in self.st(j["id"]).leases), None)  # unlocked look
@@ -422,15 +515,16 @@ class Coordinator:
                 got = self._claim(job, tid, pub, bad)
             if isinstance(got, dict):
                 st, rnd = got["st"], got["round"]
+                steps = self.done_steps(got["lease"], job["recipe"], meta)
                 try:
-                    v = self._check(job, st, rnd, got["base"], delta, got["norms"])  # unlocked
+                    v = self._check(job, st, rnd, got["base"], delta, got["norms"], steps=steps)  # unlocked
                 except BaseException:
                     self._release_check(job, st)
                     raise
                 if isinstance(v, str):
                     self._release_check(job, st)
                     return False, v, 0
-                return {"job": job, "st": st, "round": rnd, "checked": v}  # submit() releases the slot
+                return {"job": job, "st": st, "round": rnd, "checked": v, "steps": steps, "lease": got["lease"]}  # submit() releases the slot
             if got is not None:
                 return got
         # No lease record (or a concurrent submit of the same id claimed it first): the round
@@ -458,7 +552,8 @@ class Coordinator:
 
     def _claim(self, job, tid, pub, bad):
         """Caller holds the job lock. Claims lease `tid`: None if it is no longer there,
-        (False, reason, 0), or {"st", "round", "base", "norms"} for the checks."""
+        (False, reason, 0), or {"st", "round", "base", "norms", "lease"} for the checks.
+        "norms" are recent accepted sizes per sqrt(step) (sized pieces differ in steps)."""
         st = self.st(job["id"])
         if tid not in st.leases:
             return None
@@ -474,7 +569,8 @@ class Coordinator:
             return False, SKIP_PAUSED, 0
         if lease["expires"] < time.time() - 60:
             return False, SKIP_EXPIRED, 0
-        got = {"st": st, "round": job["round"], "base": self.base_model(job), "norms": list(job.get("norms", []))}
+        got = {"st": st, "round": job["round"], "base": self.base_model(job), "norms": list(job.get("unit_norms", [])),
+               "lease": lease}
         st.checking += 1  # the piece keeps its slot until it is recorded or refused (submit() releases it)
         return got
 
@@ -482,24 +578,30 @@ class Coordinator:
         with self.job_lock(job["id"]):
             st.checking -= 1
 
-    def _accept(self, job, st, tid, pub, ub, dn, v_base, v_new):
-        """Record an accepted update (caller holds the job lock and is inside _leading())."""
+    def _accept(self, job, st, tid, pub, ub, dn, v_base, v_new, steps=None, lease=None, meta=None):
+        """Record an accepted update (caller holds the job lock and is inside _leading()).
+        `steps`: local steps the piece is paid and weighted by (done_steps)."""
         self._must_lead()  # before anything changes: a replaced copy must not credit or count it
-        job["norms"] = (job.get("norms", []) + [round(dn, 5)])[-25:]
-        st.updates.append({"blob": ub, "pub": pub, "norm": round(dn, 6)})
+        steps = recipes.piece_steps(job["recipe"], steps)
+        job.pop("norms", None)  # raw sizes from before sized pieces; unit_norms replaces them
+        job["unit_norms"] = (job.get("unit_norms", []) + [round(dn / math.sqrt(steps), 6)])[-25:]
+        st.updates.append({"blob": ub, "pub": pub, "norm": round(dn, 6), "steps": steps})
         st.count += 1
         job["partial"] = {"round": job["round"], "count": st.count, "updates": list(st.updates),
                           **({"blob": job["partial"]["blob"], "legacy": job["partial"].get("legacy", job["partial"]["count"])}
                              if st.sum is not None and (job.get("partial") or {}).get("blob") else {})}
-        credits = recipes.task_credits(job["recipe"])
+        credits = recipes.task_credits(job["recipe"], steps)
         with self._workers_lock:
             paid = self.ledger(pub, credits, "work", job["id"], dedup=f"work:{tid}")
+            if paid and lease:
+                self.note_speed(pub, job["recipe"], steps, lease, meta)
         if not paid:
             return False, "already credited", 0
         recipes.spend(job, credits)
-        job["compute_flops"] = job.get("compute_flops", 0) + recipes.task_flops(job["recipe"])
+        flops = recipes.task_flops(job["recipe"], steps)
+        job["compute_flops"] = job.get("compute_flops", 0) + flops
         if self.on_work:
-            self.on_work(job, credits, recipes.task_flops(job["recipe"]))
+            self.on_work(job, credits, flops)
         job["accepted"] = job.get("accepted", 0) + 1
         self.count_contribution(job, pub[:16])
         self.s.put("jobs", job["id"], job)
@@ -553,9 +655,10 @@ class Coordinator:
         return moved
 
     @torch.no_grad()
-    def _check(self, job, st, rnd, base, delta, norms):
+    def _check(self, job, st, rnd, base, delta, norms, steps=None):
         """The checks on one update against round `rnd`: a reason string if rejected, else
-        (norm, base loss, new loss). Reads only the round's cached state, so it runs unlocked."""
+        (norm, base loss, new loss). Reads only the round's cached state, so it runs unlocked.
+        `steps`: local steps of this piece; `norms`: recent sizes per sqrt(step)."""
         sd = weights.state(base)
         if set(delta) - set(sd) or any(delta[k].shape != sd[k].shape for k in delta):
             return "update does not match the model"
@@ -565,13 +668,14 @@ class Coordinator:
         # Adam moves each weight by at most about lr per step, so real training at
         # these settings can't move the weights further than this.
         t = job["recipe"]["train"]
-        cap = 1.5 * t["lr"] * t["local_steps"] * math.sqrt(sum(v.numel() for v in delta.values()))
+        steps = recipes.piece_steps(job["recipe"], steps)
+        cap = 1.5 * t["lr"] * steps * math.sqrt(sum(v.numel() for v in delta.values()))
         if dn > cap:
             return f"update larger than training at these settings can produce ({dn:.2f} > {cap:.2f})"
         if dn == 0:
             return "empty update"
         if len(norms) >= 3:
-            med = sorted(norms)[len(norms) // 2]
+            med = sorted(norms)[len(norms) // 2] * math.sqrt(steps)  # typical size for this many steps
             if dn < 0.3 * med:  # honest training at these settings moves weights a predictable amount
                 return f"update far smaller than real training produces ({dn:.3f} vs typical {med:.3f})"
         val = st.val
@@ -647,7 +751,8 @@ class Coordinator:
         ups = []
         for u, raw in zip(st.updates, self._pool().map(lambda u: self.b.get(u["blob"]), st.updates)):
             if raw is not None:
-                ups.append({"delta": delta_codec.decode(raw), "pub": u["pub"]})
+                ups.append({"delta": delta_codec.decode(raw), "pub": u["pub"],
+                            "steps": u.get("steps") or t["local_steps"]})  # weighted by steps (merge.aggregate)
         legacy = st.count - len(st.updates)
         if st.sum is not None and legacy > 0:  # a plain running sum (older server version, or set directly)
             ups.append({"delta": st.sum, "pub": None, "weight": legacy})

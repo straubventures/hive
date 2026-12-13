@@ -39,7 +39,11 @@ Two steps, both deterministic (no randomness, fixed order):
        fixed lr 0.7 / mu 0.5       1.742   -0.040
        adaptive (default)          1.687   -0.045
    With one sign-flipped x8 attacker among 5 workers (6 rounds): plain mean 15.41 (wrecked),
-   clipped trimmed mean 2.20."""
+   clipped trimmed mean 2.20.
+
+Sized pieces (tools/sim_training.py --fleet: 6 computers 16..0.3 steps/s, 300 simulated s):
+fixed 40-step pieces 1.657; sized but unweighted 1.432; sized + weighted by steps 1.353 (clip
+normalised by sqrt(steps); raw or per-step normalisation 1.353 / 1.354)."""
 import math
 import torch
 
@@ -47,6 +51,7 @@ CLIP_MULT = 2.0      # an update may be at most this many times the round's medi
 HEAVY_CLIP = 0.5     # scaled to less than half its size = "heavily clipped"
 TRIM_MIN = 5         # trimmed mean from this many updates up
 TRIM_FRAC = 0.2      # drop this share at each end (at least one value), per coordinate
+WEIGHT_CAP = 4.0     # one piece counts at most this many times the round's median piece (in steps)
 DEFAULT_OUTER = {"mode": "adaptive", "lr": 0.7, "momentum": 0.9}
 
 
@@ -54,21 +59,48 @@ def _norm(d):
     return math.sqrt(sum(float((v.float() ** 2).sum()) for v in d.values()))
 
 
+def _median(xs):
+    s, n = sorted(xs), len(xs)
+    return s[n // 2] if n % 2 else 0.5 * (s[n // 2 - 1] + s[n // 2])
+
+
+def step_weights(steps, cap=WEIGHT_CAP):
+    """Merge weight per piece: its local steps (= tokens, the batch size being fixed per
+    recipe), capped at `cap` x the round's median so no single long piece, honest or
+    not, can outweigh the rest of the round."""
+    med = _median(steps)
+    return [min(float(s), cap * med) for s in steps]
+
+
 @torch.no_grad()
-def aggregate(updates, robust=True, clip_mult=CLIP_MULT, trim_min=TRIM_MIN, trim_frac=TRIM_FRAC):
-    """updates: list of {"delta": {name: tensor}, "pub": str, "weight": int (default 1)}.
+def aggregate(updates, robust=True, clip_mult=CLIP_MULT, trim_min=TRIM_MIN, trim_frac=TRIM_FRAC, norm_exp=0.5, weighted=True):
+    """updates: list of {"delta": {name: tensor}, "pub": str, "weight": int (default 1),
+    "steps": local steps the piece trained (optional)}.
+
     A "weight" > 1 marks an already-averaged sum carried over from an older server version
     (it counts as that many updates in a plain mean; robust steps are skipped then).
-    Returns (average delta, info) with info = {"clip": [scale per update], "norms": [...],
-    "median": m, "method": "mean" | "clipped-mean" | "trimmed-mean"}."""
+
+    Pieces of different sizes (DiLoCo-style sizing: a GPU trains more local steps per piece
+    than a phone): each piece counts by its steps (step_weights), and the clip compares sizes
+    per sqrt(step): an honest delta grows roughly like steps**0.7 (tools/sim_training.py
+    --norms: over 10..160 steps norm/sqrt(steps) moves 0.54..0.98 and norm/steps 0.17..0.08),
+    so the sqrt-normalised median is a fair yardstick for every piece and a long honest piece
+    is not clipped for being long. Without "steps" every piece counts 1 (the old behaviour).
+    norm_exp / weighted exist for tools/sim_training.py --fleet (0 = raw sizes, 1 = per step).
+    Returns (average delta, info) with info = {"clip": [scale per update], "norms": [...
+    sqrt-step-normalised], "median": m, "weights": [...], "method": "mean" | "clipped-mean" |
+    "trimmed-mean"}."""
     n = len(updates)
     if n == 0:
         raise ValueError("no updates to merge")
     ws = [u.get("weight", 1) for u in updates]
-    norms = [_norm(u["delta"]) / w for u, w in zip(updates, ws)]
     legacy = any(w != 1 for w in ws)
+    sized = not legacy and any(u.get("steps") for u in updates)
+    steps = [max(1.0, float(u.get("steps") or 0)) for u in updates] if sized else [1.0] * n
+    norms = [_norm(u["delta"]) / w / s ** norm_exp for u, w, s in zip(updates, ws, steps)]
+    pw = step_weights(steps) if sized and weighted else [1.0] * n  # merge weight of each piece
     scales = [1.0] * n
-    med = sorted(norms)[n // 2] if n % 2 else 0.5 * sum(sorted(norms)[n // 2 - 1:n // 2 + 1])
+    med = _median(norms)
     method = "mean"
     if robust and not legacy and n >= 3 and med > 0:
         cap = clip_mult * med
@@ -77,25 +109,36 @@ def aggregate(updates, robust=True, clip_mult=CLIP_MULT, trim_min=TRIM_MIN, trim
     keys = list(dict.fromkeys(k for u in updates for k in u["delta"]))
     out = {}
     if robust and not legacy and n >= trim_min:
+        # Weighted coordinate-wise trimmed mean: drop the same share of the round's total weight
+        # at each end (with equal weights: exactly the k highest and lowest values).
         k = max(1, int(n * trim_frac))
         method = "trimmed-mean"
+        wt = torch.tensor(pw, dtype=torch.float32)
+        cut = float(wt.sum()) * k / n
+        hi_cut = float(wt.sum()) - cut
         for key in keys:
             ref = next(u["delta"][key] for u in updates if key in u["delta"])
             stack = torch.stack([(u["delta"][key].float() * s) if key in u["delta"] else torch.zeros_like(ref, dtype=torch.float32)
                                  for u, s in zip(updates, scales)])
-            srt, _ = torch.sort(stack, dim=0)
-            out[key] = srt[k:n - k].mean(0)
+            srt, idx = torch.sort(stack, dim=0, stable=True)
+            if pw == [1.0] * n:
+                out[key] = srt[k:n - k].mean(0)
+                continue
+            w = wt[idx]  # weight of each sorted value
+            top = torch.cumsum(w, 0)
+            keep = (torch.minimum(top, torch.tensor(hi_cut)) - torch.maximum(top - w, torch.tensor(cut))).clamp_min(0)
+            out[key] = (srt * keep).sum(0) / keep.sum(0).clamp_min(1e-12)
     else:
-        tot = sum(ws)
+        tot = sum(w * p for w, p in zip(ws, pw))
         for key in keys:
             acc = None
-            for u, s in zip(updates, scales):
+            for u, s, p in zip(updates, scales, pw):
                 if key in u["delta"]:
-                    v = u["delta"][key].float() * s
+                    v = u["delta"][key].float() * (s * p)
                     acc = v.clone() if acc is None else acc.add_(v)
             out[key] = acc / tot
     return out, {"clip": [round(s, 4) for s in scales], "norms": [round(x, 5) for x in norms],
-                 "median": round(med, 5), "method": method}
+                 "median": round(med, 5), "weights": [round(p, 3) for p in pw], "method": method}
 
 
 @torch.no_grad()

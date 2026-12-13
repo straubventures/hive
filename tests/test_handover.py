@@ -89,7 +89,7 @@ def _copy(tag, backend, blobs, log):
     s = Store(Tagged(backend, tag, log))
     co = Coordinator(s, TaggedBlobs(blobs, tag, log), _ledger_for(s))
     co.lease_secret = co.val_secret = b"same server key" * 2
-    co._check = lambda job, st, rnd, base, delta, norms: (0.01, 1.0, 0.99)  # every piece passes
+    co._check = lambda job, st, rnd, base, delta, norms, steps=None: (0.01, 1.0, 0.99)  # every piece passes
     return s, co
 
 

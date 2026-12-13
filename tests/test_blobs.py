@@ -71,7 +71,7 @@ def test_signed_urls_only_when_switched_on_and_fall_back_when_signing_fails(monk
 def test_task_endpoint_signs_the_src_links(monkeypatch):
     w = put_blob("jobs/cas-e/round-0.safetensors", b"e" * 99)
     monkeypatch.setattr(main.coord, "pick_job", lambda *a, **k: {"id": "cas-e"})
-    monkeypatch.setattr(main.coord, "lease", lambda j, pub: fake_task("jobs/cas-e/round-0.safetensors", w, "jobs/cas-e/round-0.safetensors", w))
+    monkeypatch.setattr(main.coord, "lease", lambda j, pub, **kw: fake_task("jobs/cas-e/round-0.safetensors", w, "jobs/cas-e/round-0.safetensors", w))
     i, _ = member()
     r = post(i, "/api/worker/task", {"ram_gb": 2}).json()
     t = json.loads(r["task"])
