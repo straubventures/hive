@@ -5,9 +5,9 @@
   "description": "Put a computer's spare time to work training small open models; earn credits, vote, download models.",
   "repository": {"url": "https://github.com/straubventures/hive", "source": "github"},
   "websiteUrl": "https://thehivenet.web.app",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "packages": [
-    {"registryType": "pypi", "identifier": "hivenet", "version": "0.2.0", "runtimeHint": "uvx",
+    {"registryType": "pypi", "identifier": "hivenet", "version": "0.3.0", "runtimeHint": "uvx",
      "transport": {"type": "stdio"}}
   ]
 }

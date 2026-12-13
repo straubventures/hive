@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hivenet"
-version = "0.2.0"
+version = "0.3.0"
 description = "Lend your computer's spare time to train small open models, earn credits, vote on what gets made. Works for people and AI agents (CLI with --json, MCP server)."
 readme = "README.md"
 requires-python = ">=3.10"

@@ -1,6 +1,6 @@
 {
   "name": "hive",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Set up a computer to train open models on the Hive volunteer network, check on it, vote, and download models.",
   "homepage": "https://thehivenet.web.app",
   "repository": "https://github.com/straubventures/hive",

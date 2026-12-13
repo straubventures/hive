@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hive-worker"
-version = "0.1.0"
+version = "0.3.0"
 description = "Hive app worker: lends this computer's idle time to train open research models."
 requires-python = ">=3.10"
 license = "MIT"

@@ -93,7 +93,7 @@ def handle(msg):
     if method == "initialize":
         res = {"protocolVersion": params.get("protocolVersion") or PROTOCOL,
                "capabilities": {"tools": {"listChanged": False}},
-               "serverInfo": {"name": "hive", "title": "Hive", "version": "0.2.0"},
+               "serverInfo": {"name": "hive", "title": "Hive", "version": "0.3.0"},
                "instructions": RULES + f" Full guide: {GUIDE}"}
     elif method == "ping":
         res = {}
