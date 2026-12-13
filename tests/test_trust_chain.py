@@ -214,3 +214,54 @@ def test_round_closing_during_a_check_is_no_penalty_and_leases_are_not_blocked()
     assert (ok, credits) == (False, 0) and "No penalty" in why, why
     assert (main.store.get("workers", pub) or {}).get("credits", 0) == before
     assert not main.coord.b.list(f"jobs/{j['id']}/upd")
+
+
+# ---------- review fixes ----------
+def _huge_sparse_q8(name, n):
+    """A tiny q8 upload whose mask claims an n-value tensor (nothing kept): decoding it allocates n floats."""
+    import json as _json
+    from safetensors.torch import save as st_save
+    from hive_core import delta_codec
+    t = {name + "#q": torch.zeros(0, dtype=torch.int8), name + "#s": torch.ones(1),
+         name + "#m": torch.zeros((n + 7) // 8, dtype=torch.uint8)}
+    return st_save(t, metadata={"hive_codec": delta_codec.CODEC, "block": "256", "shapes": _json.dumps({name: [n]})})
+
+
+def test_upload_is_never_decoded_past_the_models_size(monkeypatch):
+    """A small crafted q8 upload can declare a tensor of ~200M values (an 800 MB allocation, times the
+    check slots): decode must be capped at the project's model size, and skipped for unknown tasks."""
+    from hive_core import delta_codec, recipes
+    j = _running_job("decode-cap")
+    _, pub = member()
+    calls, real = [], delta_codec.decode
+    monkeypatch.setattr(delta_codec, "decode", lambda raw, **kw: calls.append(kw.get("max_elems")) or real(raw, **kw))
+    raw = _huge_sparse_q8("w", 4_000_000)
+    ok, why, _ = main.coord.submit("0123456789abcdef-0-" + "0" * 24, pub, raw, {})
+    assert not ok and "unknown" in why and calls == []  # not ours: not even decoded
+    ok, why, _ = main.coord.submit(_lease(j, pub), pub, raw, {})
+    assert not ok and "not valid" in why
+    assert calls and calls[-1] < 4_000_000 and calls[-1] >= recipes.param_count(j["recipe"])
+
+
+def test_ledger_fork_from_two_server_copies_is_repaired():
+    """During a deploy the old copy keeps writing for up to ~30 s after the new one starts; both
+    append to the chain from the same head, giving two lines per seq. The new copy's backfill
+    (run after its reload) must re-link those lines into one chain."""
+    member(1)
+    head = ledger_chain.head()
+    mine = ledger_chain.append(main.store, {"id": "999999999990-forkA", "t": 4e9, "who": "hx-a", "amount": 1, "reason": "work", "ref": None})
+    # the other copy, starting from the same head
+    saved = ledger_chain._head
+    ledger_chain._head = dict(head)
+    theirs = ledger_chain.append(main.store, {"id": "999999999991-forkB", "t": 4e9 + 1, "who": "hx-b", "amount": 2, "reason": "work", "ref": None})
+    ledger_chain.append(main.store, {"id": "999999999992-forkB", "t": 4e9 + 2, "who": "hx-b", "amount": 3, "reason": "work", "ref": None})
+    ledger_chain._head = saved
+    assert mine["seq"] == theirs["seq"]  # forked
+    ledger_chain.backfill(main.store)
+    es = sorted(main.store.all("ledger"), key=lambda e: e["seq"])
+    assert [e["seq"] for e in es] == list(range(len(es)))
+    for a, b in zip(es, es[1:]):
+        assert b["prev_hash"] == a["hash"] and ledger_chain.entry_hash(b) == b["hash"]
+    assert ledger_chain.head()["hash"] == es[-1]["hash"]
+    ok, msg = verify_ledger.verify("http://testserver", fetch=_fetch, out=lambda *_: None)
+    assert ok, msg

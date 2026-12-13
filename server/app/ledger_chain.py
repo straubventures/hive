@@ -38,10 +38,41 @@ def backfill(store) -> int:
         top = store.top("ledger", "seq")
         _head = {"seq": top["seq"], "hash": top["hash"]} if top and top.get("hash") else {"seq": -1, "hash": GENESIS}
         es = store.all("ledger")
+        fixed = _repair(store, es)
         todo = sorted((e for e in es if not e.get("hash")), key=lambda e: (e.get("t", 0), e.get("id", "")))
         for e in todo:
             _link(store, dict(e))
-        return len(todo)
+        return len(todo) + fixed
+
+
+def _repair(store, es) -> int:
+    """Two copies of the server (old and new, during a deploy) both append from the same head
+    until the old one notices it was replaced, so a seq can have two lines. Find the first seq in
+    memory that is duplicated or doesn't link to the line before it, and re-link every line from
+    there on, oldest first. Returns how many lines were re-linked."""
+    global _head
+    chained = sorted((e for e in es if isinstance(e.get("seq"), int) and e.get("hash")),
+                     key=lambda e: (e["seq"], e.get("t", 0), e.get("id", "")))
+    by_seq: dict = {}
+    for e in chained:
+        by_seq.setdefault(e["seq"], []).append(e)
+    seqs = sorted(by_seq)
+    brk = None
+    for i, q in enumerate(seqs):
+        prev = by_seq.get(q - 1)
+        if len(by_seq[q]) > 1 or (prev and len(prev) == 1 and by_seq[q][0].get("prev_hash") != prev[0]["hash"]):
+            brk = q
+            break
+    if brk is None:
+        return 0
+    before = by_seq.get(brk - 1)
+    if before is None and brk != 0:
+        return 0  # the line before the fork is outside memory; leave it for the verifier to report
+    _head = {"seq": brk - 1, "hash": before[0]["hash"]} if before else {"seq": -1, "hash": GENESIS}
+    redo = sorted((e for e in chained if e["seq"] >= brk), key=lambda e: (e.get("t", 0), e.get("id", "")))
+    for e in redo:
+        _link(store, dict(e))
+    return len(redo)
 
 
 def _link(store, e):

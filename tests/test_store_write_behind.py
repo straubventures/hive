@@ -122,3 +122,25 @@ def test_nothing_is_dropped_while_the_backend_is_down():
     s.put("jobs", "a", {"v": 1}); s.put("jobs", "b", {"v": 2})
     assert s.flush(15)
     assert b.docs[("jobs", "a")] == {"v": 1} and b.docs[("jobs", "b")] == {"v": 2}
+
+
+def test_write_landing_during_reload_is_not_lost():
+    """reload() flushed, then swapped in the backend's copy. A put from another request in between
+    was still queued: the writer then wrote the backend's (older) copy, or deleted a new document."""
+    b = Batched()
+    s = Store(b)
+    real_flush = s.flush
+    state = {}
+
+    def flush(timeout=30.0):
+        ok = real_flush(timeout)
+        if not state:
+            state["t"] = threading.Thread(target=lambda: s.put("workers", "new", {"credits": 5}))
+            state["t"].start(); state["t"].join(0.3)  # a request handled right after the flush
+        return ok
+    s.flush = flush
+    s.reload()
+    state["t"].join(5)
+    assert real_flush(5)
+    assert s.get("workers", "new") == {"credits": 5}
+    assert b.docs.get(("workers", "new")) == {"credits": 5}

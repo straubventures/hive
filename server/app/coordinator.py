@@ -392,11 +392,12 @@ class Coordinator:
     def _claim_and_check(self, tid, pub, raw):
         """Claim the lease (locked), then run the checks (unlocked). Returns (False, reason, 0)
         or, for an update that passed, {"job", "st", "round", "checked": (norm, base loss, new loss)}."""
-        try:
-            delta, bad = delta_codec.decode(raw), None  # old float16/float32 uploads and the compact q8 format
-        except Exception:
-            delta, bad = None, "update is not valid safetensors"
         job = next((j for j in self.s.all("jobs") if tid in self.st(j["id"]).leases), None)  # unlocked look
+        if job is None:
+            got = self.issued(tid, pub)
+            if not got:  # never decode an upload for a task we didn't hand out (memory DoS)
+                return False, "unknown or expired task", 0
+        delta, bad = self._decode(raw, job or got[0])
         if job:
             with self.job_lock(job["id"]):
                 got = self._claim(job, tid, pub, bad)
@@ -416,7 +417,7 @@ class Coordinator:
         # No lease record (or a concurrent submit of the same id claimed it first): the round
         # merged (which drops its leases), the lease ran out and was cleaned up, or the id was
         # never ours. Only the last counts against a key.
-        got = self.issued(tid, pub)
+        got = got if job is None else self.issued(tid, pub)
         if not got:
             return False, "unknown or expired task", 0
         j, rnd = got
@@ -425,6 +426,16 @@ class Coordinator:
         if j.get("status") == "paused" and j.get("round") == rnd:
             return False, SKIP_PAUSED, 0
         return False, (SKIP_ROUND if j.get("round") != rnd or j.get("status") != "running" else SKIP_EXPIRED), 0
+
+    @staticmethod
+    def _decode(raw, job):
+        """(delta, None) or (None, reason). Never decodes more values than the project's model
+        could hold, so a small crafted upload can't make the server allocate gigabytes."""
+        cap = 2 * recipes.param_count(job["recipe"]) + 100_000
+        try:
+            return delta_codec.decode(raw, max_elems=cap), None  # old float16/float32 uploads and the compact q8 format
+        except Exception:
+            return None, "update is not valid safetensors"
 
     def _claim(self, job, tid, pub, bad):
         """Caller holds the job lock. Claims lease `tid`: None if it is no longer there,

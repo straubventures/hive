@@ -82,6 +82,10 @@ class Store:
         """Re-read everything from the backend (after an older copy of the server has stopped writing)."""
         self.flush()
         with self.lock:
+            # Again under the lock: a put that slipped in after the first flush is still queued, and
+            # once memory is swapped the writer would send the backend's older copy (or a delete).
+            # The writer thread never takes self.lock, so this can't deadlock.
+            self.flush()
             for c in WINDOWS:  # what memory held may fall outside the new window: remember it
                 for k in self.data.get(c, {}):
                     self.cold[c].add(k)

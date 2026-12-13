@@ -108,7 +108,10 @@ def decode(raw: bytes, max_elems: int = 200_000_000) -> dict:
     Raises ValueError on anything malformed."""
     meta = metadata(raw)
     if meta.get("hive_codec") is None:
-        return {k: v.float() if v.is_floating_point() else v for k, v in st_load(raw).items()}
+        t = st_load(raw)
+        if sum(v.numel() for v in t.values()) > max_elems:
+            raise ValueError("update too large")
+        return {k: v.float() if v.is_floating_point() else v for k, v in t.items()}
     if meta["hive_codec"] != CODEC:
         raise ValueError(f"unknown upload format {meta['hive_codec']!r}")
     block = int(meta.get("block", BLOCK))
