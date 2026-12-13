@@ -20,7 +20,28 @@
     li.innerHTML = `<time>${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</time> ${esc(msg)}`;
     const ul = $('#tab-log'); ul.prepend(li); while (ul.children.length > 30) ul.lastChild.remove();
   }
+  // When a step is slow (phones can take a minute on the first one), a line under the status
+  // changes every few seconds so it's clear the tab is still working.
+  const PATIENCE = {
+    Starting: ['Still loading the training engine…', 'Hold on, setting up your graphics chip…', 'Phones take a little longer here. Still going…', 'Almost there…'],
+    Asking: ['Still waiting for the server…', 'Hold on, finding a piece of work for you…'],
+    Downloading: ['Still downloading…', 'Hold on, this is the slow part on a phone connection…', 'Still going…'],
+    Training: ['Yep, still working on it…', 'The first step is the slowest: your browser is preparing the model…', 'Hold on, still getting the first step done…', 'Still going. Later steps are much quicker…', 'Phones take a minute here. Still working…'],
+    Checking: ['Still checking your work…', 'Hold on, the server is testing what you trained…'],
+  };
+  let patienceAt = Date.now(), patienceN = 0, curState = '';
+  function patience(reset) {
+    let el = $('#tab-patience');
+    if (!el) { el = document.createElement('p'); el.id = 'tab-patience'; el.className = 'small mute'; el.setAttribute('aria-live', 'polite'); $('#tab-detail').after(el); }
+    if (reset) { patienceAt = Date.now(); patienceN = 0; el.textContent = ''; return; }
+    const list = PATIENCE[curState];
+    if (!running || !list || Date.now() - patienceAt < 5000) return;
+    el.textContent = list[patienceN++ % list.length];
+    patienceAt = Date.now();
+  }
+  setInterval(() => patience(false), 1000);
   function setState(state, detail = '') {
+    curState = state; patience(true);
     $('#tab-state').textContent = state; $('#tab-detail').textContent = detail;
     document.body.dataset.state = state.toLowerCase().split(' ')[0];
   }
@@ -154,10 +175,11 @@
     return new Promise((resolve, reject) => {
       worker.onmessage = (e) => {
         const m = e.data;
-        if (m.type === 'stage') { $('#tab-detail').textContent = m.message; return; }
+        if (m.type === 'stage') { $('#tab-detail').textContent = m.message; patience(true); return; }
         if (m.type === 'usage') { showUsage(m.busy, m.backend); return; }
         if (m.type === 'progress') {
           if (m.step <= 2) $('#tab-detail').textContent = task.title;
+          if (m.step > 1) patience(true);
           const f = m.step / m.of;
           $('#tab-bar').style.width = (100 * f) + '%';
           $('#tab-progress').textContent = `step ${m.step} of ${m.of} · ${Math.round(m.elapsed)}s` + (f < 1 ? ` · about ${Math.max(1, Math.round(m.elapsed / f - m.elapsed))}s to go` : '');
@@ -165,7 +187,7 @@
         } else if (m.type === 'done') resolve(m);
         else if (m.type === 'error') reject(new Error(m.message));
       };
-      worker.postMessage({ type: 'train', task, weights, shard }, [weights, shard]);
+      worker.postMessage({ type: 'train', task, weights, shard, micro }, [weights, shard]);
     });
   }
 
@@ -176,7 +198,7 @@
         const why = blockedReason();
         if (why) { setState('Waiting', why); worker.postMessage({ type: 'pause', value: true }); await sleep(2000); continue; }
         setState('Asking', 'asking the server for a piece of work');
-        const hi = await HiveID.signedFetch('/api/worker/hello', { offer: { cores: Math.max(1, Math.floor((navigator.hardwareConcurrency || 2) / 2)), ram_gb: 1, gpu: backend !== 'cpu' }, ref: localStorage.getItem('hive_ref') || undefined });
+        const hi = await HiveID.signedFetch('/api/worker/hello', { offer: { cores: Math.max(1, Math.floor((navigator.hardwareConcurrency || 2) / 2)), ram_gb: 1, gpu: backend !== 'cpu', client: 'tab' }, ref: localStorage.getItem('hive_ref') || undefined });
         showInvites(hi);
         const r = await HiveID.signedFetch('/api/worker/task', { ram_gb: 1.5, archs: backend === 'cpu' ? ['small-cnn'] : [] });
         if (!r.task) { setState('Waiting', r.reason || 'no work right now'); await sleep((r.retry_in || 60) * 1000); continue; }
@@ -204,6 +226,7 @@
           stats.done++; stats.earned += res.credits; log(`+${fmt(res.credits, 2)} credits · ${res.reason}`, 'ok');
           for (const id of ['#tab-balance', '#tab-earned']) { const el = $(id); el.classList.remove('pop'); void el.offsetWidth; el.classList.add('pop'); }
           $('#tab-pending').textContent = '+' + fmt(res.credits, 2) + ' paid'; $('#tab-pay').textContent = 'added to your credits';
+          appNudge();
         } else { log(`not accepted: ${res.reason}`, 'bad'); $('#tab-pending').textContent = 'not paid'; $('#tab-pay').textContent = res.reason; }
         resetEarning();
         $('#tab-done').textContent = stats.done; $('#tab-earned').textContent = fmt(stats.earned, 2);
@@ -216,12 +239,42 @@
       }
     }
     current = null;
+    markLive(false);
     setState('Stopped', 'press Start to help'); announce({ state: 'stopped' }); resetEarning(); $('#tab-earn').hidden = true; $('#tab-use').hidden = true;
+  }
+
+  // Phones: smaller pieces per step. If the tab vanished mid-training last time (the browser
+  // usually does that when it runs out of memory), go smaller still.
+  const SMALL = /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Mac/.test(navigator.platform))
+    || (navigator.deviceMemory && navigator.deviceMemory <= 4);
+  let crashes = 0;
+  try {
+    crashes = +localStorage.getItem('hive_tab_crashes') || 0;
+    if (localStorage.getItem('hive_tab_live')) { crashes++; localStorage.setItem('hive_tab_crashes', crashes); localStorage.removeItem('hive_tab_live'); }
+  } catch (e) { }
+  if (!SMALL) crashes = Math.min(crashes, 1); // computers rarely need this; don't slow them down for good
+  const micro = crashes >= 2 ? 1 : crashes === 1 ? 2 : SMALL ? 4 : 0;
+  const markLive = (on) => { try { on ? localStorage.setItem('hive_tab_live', Date.now()) : localStorage.removeItem('hive_tab_live'); } catch (e) { } };
+  window.addEventListener('pagehide', () => markLive(false));
+
+  // After this tab has done some real work, and only on a computer (phones have no app),
+  // mention that the app is quicker. Once, and it can be dismissed.
+  function appNudge() {
+    if (SMALL || document.documentElement.classList.contains('is-mobile') || $('#app-nudge')) return;
+    try { if (localStorage.getItem('hive_app_nudge') === 'no') return; } catch (e) { }
+    const el = document.createElement('div');
+    el.id = 'app-nudge'; el.className = 'card app-nudge';
+    el.innerHTML = '<h3 style="margin-top:0">Nice, that\'s your first piece of work done.</h3><p>If you want to help more: the app does the same work several times faster, because it can use your graphics chip, and it keeps going when this tab is closed. It only uses what you allow and pauses when you need the computer.</p>'
+      + '<div class="actions"><a class="btn btn-primary" href="/download.html" target="_blank" rel="noopener">Get the app</a> <button class="btn" type="button">Keep using this tab</button></div>';
+    el.querySelector('button').onclick = () => { el.remove(); try { localStorage.setItem('hive_app_nudge', 'no'); } catch (e) { } };
+    $('.engine').after(el);
   }
 
   async function start() {
     if (running) return;
     running = true;
+    markLive(true);
+    if (crashes) log(`This tab closed by itself last time (usually the browser running out of memory), so it now trains in smaller pieces (${micro} at a time).`);
     $('#tab-start').textContent = 'Stop'; $('#tab-start').classList.add('on');
     if (!worker) {
       worker = new Worker('/js/tabworker.js');

@@ -19,7 +19,7 @@ def test_mcp_lists_and_calls_tools():
     assert set(out) == {1, 2, 3, 4, 5}  # no reply to the notification
     assert out[1]["result"]["serverInfo"]["name"] == "hive" and "sudo" in out[1]["result"]["instructions"]
     names = {t["name"] for t in out[2]["result"]["tools"]}
-    assert {"hive_setup", "hive_start", "hive_status", "hive_vote", "hive_donate"} <= names
+    assert {"hive_setup", "hive_start", "hive_status", "hive_vote", "hive_donate", "hive_propose", "hive_datasets", "hive_suggest_dataset"} <= names
     st = json.loads(out[3]["result"]["content"][0]["text"])
     assert st["running"] is False and out[3]["result"]["isError"] is False
     assert out[4]["error"]["code"] == -32602

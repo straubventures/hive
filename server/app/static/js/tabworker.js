@@ -102,8 +102,11 @@ function imageBatcher(st) {
 
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
-async function train({ task, weights, shard }) {
+async function train({ task, weights, shard, micro }) {
   stopped = false;
+  // Phones have little graphics memory: run each step as several small pieces and add up their
+  // gradients (same result as one big batch, much lower peak memory), and free GPU memory at once.
+  if (micro) { try { tf.env().set('WEBGL_DELETE_TEXTURE_THRESHOLD', 0); } catch (e) { } }
   const r = task.recipe, tr = r.train, c = r.config;
   const W = stLoad(weights);
   const P = {}, base = {};
@@ -127,9 +130,23 @@ async function train({ task, weights, shard }) {
     const lr = tr.lr * Math.min(1, (step + 1) / Math.max(1, Math.floor(n / 10)));
     opt.learningRate = lr;
     if (step === 0) postMessage({ type: 'stage', message: 'warming up your graphics chip · the first step is the slowest' });
+    const pieces = micro ? Math.ceil(tr.batch_size / Math.min(micro, tr.batch_size)) : 1;
+    let acc = null, lossSum = 0;
+    for (let piece = 0; piece < pieces; piece++) {
+      const size = pieces === 1 ? tr.batch_size : Math.min(micro, tr.batch_size - piece * micro);
+      const out = tf.tidy(() => {
+        const [x, y] = batch(size, rand);
+        const { value, grads } = tf.variableGrads(() => lossFn(P, c, x, y), vars);
+        const w = size / tr.batch_size, next = {};
+        for (const [k, g] of Object.entries(grads)) next[k] = acc ? tf.add(acc[k], tf.mul(g, w)) : (w === 1 ? g : tf.mul(g, w));
+        return { loss: value.dataSync()[0] * w, next };
+      });
+      if (acc) Object.values(acc).forEach(t => t.dispose());
+      acc = out.next; lossSum += out.loss;
+      if (pieces > 1) await sleep(0); // let the browser breathe between pieces
+    }
     const lossVal = tf.tidy(() => {
-      const [x, y] = batch(tr.batch_size, rand);
-      const { value, grads } = tf.variableGrads(() => lossFn(P, c, x, y), vars);
+      const grads = acc;
       const gs = Object.values(grads);
       const norm = tf.sqrt(tf.addN(gs.map(g => tf.sum(tf.square(g))))).dataSync()[0];
       const scale = Math.min(1, 1 / (norm + 1e-6));
@@ -137,8 +154,9 @@ async function train({ task, weights, shard }) {
       for (const [k, g] of Object.entries(grads)) clipped[k] = scale < 1 ? tf.mul(g, scale) : g;
       opt.applyGradients(clipped);
       for (const v of vars) v.assign(tf.mul(v, 1 - lr * 0.01)); // AdamW-style decoupled weight decay
-      return value.dataSync()[0];
+      return lossSum;
     });
+    Object.values(acc).forEach(t => t.dispose());
     losses.push(lossVal);
     const took = performance.now() - s0; busy += took;
     winBusy += took;

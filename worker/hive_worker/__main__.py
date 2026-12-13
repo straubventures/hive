@@ -16,6 +16,10 @@ Without a browser (for scripts and AI agents; add --json to any of these):
   hive balance                 your credits, and whether you can vote
   hive vote PROJECT_ID         vote (or take back a vote) once you have 500 credits of work
   hive donate PROJECT_ID N     give N credits to a project; it trains first until they're used
+  hive datasets                approved datasets you can train on
+  hive propose --title T --purpose P --dataset ID [--size story-small|story-medium|image-small] [--dry-run]
+                               propose a research project (costs credits; refunded if not approved)
+  hive suggest-dataset --name N --url URL --license L --kind text|image --description D
   hive mcp                     run as an MCP server on stdin/stdout (for AI agents)
 
 Guide for agents: https://thehivenet.web.app/llms.txt

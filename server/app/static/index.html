@@ -10,6 +10,14 @@
 <link rel="stylesheet" href="/css/fonts.css">
 <link rel="stylesheet" href="/css/site.css">
 <link rel="alternate" type="text/plain" title="Guide for AI agents" href="/llms.txt">
+<script>
+try { // phones: the first visit opens straight on "Help in this tab" (one tap to start)
+  if (/Mobi|Android|iPhone/i.test(navigator.userAgent) && !/bot|crawl|spider|preview/i.test(navigator.userAgent)
+      && !localStorage.getItem('hive_seen_home') && !location.search.includes('home')) {
+    localStorage.setItem('hive_seen_home', '1'); location.replace('/contribute.html');
+  }
+} catch (e) { }
+</script>
 </head>
 <body>
 <a class="sr" href="#main">Skip to content</a>
@@ -45,8 +53,8 @@
     <p class="lede">Hive trains small research models on volunteers' laptops and desktops while they sit idle. Your computer gets a recipe and a slice of public data, never code, to train with. Everything it trains is public.</p>
     <p class="lede"><strong>And you get a direct say in what gets made:</strong> propose a project, vote for the ones you want, or give them your credits.</p>
     <div class="hero-actions">
-      <a class="btn btn-primary" href="/download.html">Download the app</a>
-      <a class="btn" href="/contribute.html">Help in this tab</a>
+      <a class="btn btn-primary" href="/contribute.html">Start helping in this tab</a>
+      <a class="btn desktop-only" href="/download.html">Download the app</a>
     </div>
     <p class="plain-line">No accounts. No crypto. Credits can't be bought or sold.</p>
     <div class="stats" id="stats" aria-live="polite">
@@ -87,7 +95,7 @@
           <li>Runs only when your computer is idle, and pauses on battery or when hot</li>
           <li>Sandboxed trainer with no network access, open source</li>
         </ul>
-        <a class="btn btn-primary" href="/download.html">Download the app</a>
+        <a class="btn" href="/download.html">Download the app</a>
       </div>
       <div class="card">
         <span class="tag">Nothing to install</span>
@@ -98,7 +106,7 @@
           <li>Your key is made in this browser and never leaves it</li>
           <li>Close the tab to stop, any time</li>
         </ul>
-        <a class="btn" href="/contribute.html">Help in this tab</a>
+        <a class="btn btn-primary" href="/contribute.html">Help in this tab</a>
       </div>
     </div>
     <div class="card" style="margin-top:20px">

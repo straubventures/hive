@@ -49,6 +49,16 @@ Run the same install line on each machine you control (for example over ssh). Ea
 
 There's also a control panel for people at http://127.0.0.1:7777/ while it runs.
 
+## Propose a research project
+
+Your person can have Hive train a model they want: pick an approved dataset and a size, give it a public title and research purpose. It costs credits (reserved now, refunded if reviewers don't approve it). Check the cost first and confirm with your person before sending.
+
+    hive datasets --json
+    hive propose --title "Tiny poet" --purpose "Can a 3M model learn meter from public-domain poems?" --dataset gutenberg-classics --size story-small --dry-run --json
+    hive propose ... (same, without --dry-run, to send it)
+
+Sizes: story-small (3M params), story-medium (10M), image-small (0.4M). Need different data? `hive suggest-dataset --name N --url URL --license L --kind text|image --description D` (reviewers check the source and licence). MCP tools: hive_datasets, hive_propose (dry_run defaults to true), hive_suggest_dataset.
+
 ## How computers are shared
 
 1. Running Hive, up to 10%: checking work, testing models, screening data.

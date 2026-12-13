@@ -30,6 +30,10 @@ Hive trains small open models on volunteers' computers. Helping earns credits; e
     hive vote PROJECT_ID          # after 500 credits of work
     hive donate PROJECT_ID AMOUNT # that project trains first until the credits are used
 
+## Propose a project
+
+Have Hive train a model the user wants: `hive datasets`, then `hive propose --title T --purpose P --dataset ID [--size story-small|story-medium|image-small] --dry-run` to see the cost, confirm with the user, and run it again without `--dry-run`. Title and purpose are public; credits are refunded if it isn't approved. New data: `hive suggest-dataset ...`.
+
 ## Models
 
     curl -fsSL __SERVER__/api/jobs                       # list projects

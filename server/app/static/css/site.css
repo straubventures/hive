@@ -274,3 +274,11 @@ p.empty, p.note, p.alert, p.ok-msg { max-width: none; }
 .tab-view-pill{position:fixed;right:16px;bottom:16px;z-index:51;padding:10px 14px;border-radius:999px;background:#111;color:#fff;
   font:600 14px/1.2 system-ui,sans-serif;text-decoration:none;box-shadow:0 4px 16px rgba(0,0,0,.25)}
 .tab-view-pill::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:#3c3;margin-right:8px;vertical-align:1px}
+
+/* admin: network now */
+.grid-4{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(170px,1fr))}
+.stat-big{font-size:28px;font-weight:800;line-height:1.2;margin:4px 0}
+
+/* phones/tablets have no app: hide app links and pushes */
+.is-mobile .desktop-only,.is-mobile .site-nav a[href="/download.html"],.is-mobile a.btn[href="/download.html"]{display:none!important}
+.app-nudge{margin-top:16px}

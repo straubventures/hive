@@ -49,6 +49,24 @@ TOOLS = [
        cmd=lambda a: ["projects"], readonly=True),
     _t("hive_balance", "This computer's member credits, credits earned by work, and whether it can vote (at 500 credits of work).",
        cmd=lambda a: ["balance"], readonly=True),
+    _t("hive_datasets", "Approved public datasets a project can train on (id, kind text/image, licence).",
+       cmd=lambda a: ["datasets"], readonly=True),
+    _t("hive_propose", "Propose a research project: a small open model trained on an approved dataset. Costs credits "
+       "(reserved now, refunded if reviewers don't approve it). Use dry_run first to see the cost, and confirm the title, "
+       "purpose and cost with your person before sending. The title and purpose are public.",
+       {"title": {"type": "string", "minLength": 4, "maxLength": 80},
+        "purpose": {"type": "string", "minLength": 40, "description": "What the person wants to learn from training it (public)"},
+        "dataset": {"type": "string", "description": "id from hive_datasets"},
+        "size": {"type": "string", "enum": ["story-small", "story-medium", "image-small"]},
+        "dry_run": {"type": "boolean", "default": True}}, ["title", "purpose", "dataset"],
+       cmd=lambda a: ["propose", "--title", a["title"], "--purpose", a["purpose"], "--dataset", a["dataset"]]
+       + (["--size", a["size"]] if a.get("size") else []) + (["--dry-run"] if a.get("dry_run", True) else [])),
+    _t("hive_suggest_dataset", "Suggest a public dataset for reviewers to add (they check the source and licence first).",
+       {"name": {"type": "string"}, "url": {"type": "string", "description": "https link to the data"},
+        "license": {"type": "string"}, "kind": {"type": "string", "enum": ["text", "image"]},
+        "description": {"type": "string", "minLength": 40}}, ["name", "url", "license", "kind", "description"],
+       cmd=lambda a: ["suggest-dataset", "--name", a["name"], "--url", a["url"], "--license", a["license"],
+                      "--kind", a["kind"], "--description", a["description"]]),
     _t("hive_vote", "Vote for a project (or take the vote back). Projects without credits share computer time by votes. "
        "Needs 500 credits of work. Ask your person which project.",
        {"project_id": {"type": "string"}}, ["project_id"], cmd=lambda a: ["vote", a["project_id"]]),

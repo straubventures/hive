@@ -157,6 +157,16 @@ def _client():
     return Client()
 
 
+def _record(c) -> dict:
+    """This member's stored record, or an empty one if the server hasn't seen this key yet."""
+    try:
+        return c.get(f"/api/whoami/{c.pub}").get("stored_record") or {}
+    except Exception as e:
+        if "404" in str(e) or "Not Found" in str(e):
+            return {}
+        raise
+
+
 def projects(args):
     c = _client()
     jobs = [j for j in c.get("/api/jobs") if j.get("kind") != "ops" and j["status"] in ("running", "review", "paused", "done")]
@@ -172,13 +182,62 @@ def projects(args):
 
 def balance(args):
     c = _client()
-    w = c.get(f"/api/whoami/{c.pub}")
-    rec = w.get("stored_record") or {}
+    rec = _record(c)
     from hive_core.signing import fingerprint
     out = {"member": fingerprint(c.pub), "credits": rec.get("credits", 0),
            "work_credits": rec.get("work_credits", 0), "can_vote": rec.get("work_credits", 0) >= 500}
     _out(out, "--json" in args, f"{out['credits']} credits ({out['work_credits']} earned by work). "
          + ("You can vote." if out["can_vote"] else f"Voting opens at 500 credits of work."))
+
+
+def datasets(args):
+    import requests
+    ds = [{k: d.get(k) for k in ["id", "name", "kind", "license", "source_url", "description"]}
+          for d in requests.get(config.SERVER + "/api/datasets", timeout=30).json() if d.get("status") == "approved"]
+    if "--json" in args:
+        return _out(ds, True)
+    for d in ds:
+        print(f"{d['id']:<24} {d['kind']:<6} {d['name']} ({d['license']})")
+
+
+def propose(args):
+    """hive propose --title T --purpose P --dataset ID [--size story-small|story-medium|image-small] [--dry-run]"""
+    import requests
+    title, purpose, ds = _flag(args, "--title"), _flag(args, "--purpose"), _flag(args, "--dataset")
+    size = _flag(args, "--size")
+    if not (title and purpose and ds):
+        sys.exit("usage: hive propose --title T --purpose P --dataset ID [--size story-small|story-medium|image-small] [--dry-run]")
+    presets = requests.get(config.SERVER + "/api/presets", timeout=30).json()
+    dsets = {d["id"]: d for d in requests.get(config.SERVER + "/api/datasets", timeout=30).json() if d.get("status") == "approved"}
+    if ds not in dsets:
+        sys.exit(f"{ds} isn't an approved dataset; see: hive datasets")
+    kind = dsets[ds]["kind"]
+    size = size or ("story-small" if kind == "text" else "image-small")
+    if size not in presets or presets[size]["kind"] != kind:
+        sys.exit(f"--size must be one of: {', '.join(k for k, p in presets.items() if p['kind'] == kind)} for a {kind} dataset")
+    recipe = {**presets[size]["recipe"], "dataset": ds}
+    est = requests.post(config.SERVER + "/api/estimate", json=recipe, timeout=30).json()
+    c = _client()
+    have = _record(c).get("credits", 0)
+    plan = {"title": title, "purpose": purpose, "dataset": ds, "size": size, "params": est["params"], "cost": est["cost"], "your_credits": have}
+    if "--dry-run" in args or have < est["cost"]:
+        plan["ok"] = have >= est["cost"]
+        if have < est["cost"]:
+            plan["note"] = f"needs {est['cost']} credits; this member has {have}. Earn more by helping, or ask others to donate after it's approved."
+        return _out(plan, "--json" in args, "\n".join(f"{k}: {v}" for k, v in plan.items()))
+    r = c.post("/api/propose/model", {"title": title, "purpose": purpose, "recipe": recipe})
+    out = {**plan, "ok": True, "id": r["id"], "status": r["status"], "page": f"{config.SERVER}/model.html?id={r['id']}"}
+    _out(out, "--json" in args, f"Sent for review: {title} ({r['id']}). {est['cost']} credits reserved; refunded if it's not approved. Page: {out['page']}")
+
+
+def suggest_dataset(args):
+    """hive suggest-dataset --name N --url https://... --license L --kind text|image --description D"""
+    o = {"name": _flag(args, "--name"), "source_url": _flag(args, "--url"), "license": _flag(args, "--license"),
+         "kind": _flag(args, "--kind"), "description": _flag(args, "--description")}
+    if not all(o.values()):
+        sys.exit("usage: hive suggest-dataset --name N --url https://... --license L --kind text|image --description D")
+    r = _client().post("/api/propose/dataset", o)
+    _out({"ok": True, **r}, "--json" in args, f"Suggested {o['name']}. Reviewers check the source and licence before anyone can train on it.")
 
 
 def vote(args):
@@ -243,6 +302,6 @@ def service(args):
     return _out({"installed": unit.exists(), "running": running()}, "--json" in args, f"Start at login: {'on' if unit.exists() else 'off'}")
 
 
-COMMANDS = {"setup": setup, "stop": stop, "status": status, "projects": projects, "balance": balance,
+COMMANDS = {"datasets": datasets, "propose": propose, "suggest-dataset": suggest_dataset, "setup": setup, "stop": stop, "status": status, "projects": projects, "balance": balance,
             "vote": vote, "donate": donate, "service": service,
             "pause": lambda a: pause(a, True), "resume": lambda a: pause(a, False)}

@@ -12,6 +12,26 @@ class Store:
         self.b = backend
         self.lock = threading.RLock()
         self.data = {c: backend.load(c) for c in COLLECTIONS}
+        self.readonly = False  # set when a newer copy of the server has taken over (during a deploy)
+
+    def reload(self):
+        """Re-read everything from the backend (after an older copy of the server has stopped writing)."""
+        with self.lock:
+            self.data = {c: self.b.load(c) for c in COLLECTIONS}
+
+    def fresh(self, col, id):
+        """Read one document straight from the backend, not the in-memory copy."""
+        return self.b.get(col, id)
+
+    def incr(self, col, id, fields: dict):
+        """Add to counters atomically in the backend, so no copy of the server can overwrite them."""
+        if self.readonly:
+            raise RuntimeError("this copy of the server has been replaced; not writing")
+        with self.lock:
+            doc = self.data[col].setdefault(id, {})
+            for k, v in fields.items():
+                doc[k] = doc.get(k, 0) + v
+            self.b.incr(col, id, fields)
 
     def get(self, col, id, default=None):
         return self.data[col].get(id, default)
@@ -20,12 +40,16 @@ class Store:
         return list(self.data[col].values())
 
     def put(self, col, id, doc):
+        if self.readonly:
+            raise RuntimeError("this copy of the server has been replaced; not writing")
         with self.lock:
             self.data[col][id] = doc
             self.b.save(col, id, doc)
         return doc
 
     def delete(self, col, id):
+        if self.readonly:
+            raise RuntimeError("this copy of the server has been replaced; not writing")
         with self.lock:
             self.data[col].pop(id, None)
             self.b.delete(col, id)
@@ -54,6 +78,15 @@ class LocalBackend:
     def delete(self, col, id):
         d = self.load(col); d.pop(id, None); self._write(col, d)
 
+    def get(self, col, id):
+        return self.load(col).get(id)
+
+    def incr(self, col, id, fields):
+        d = self.load(col); doc = d.setdefault(id, {})
+        for k, v in fields.items():
+            doc[k] = doc.get(k, 0) + v
+        self._write(col, d)
+
 
 class FirestoreBackend:
     def __init__(self, project=None):
@@ -68,6 +101,14 @@ class FirestoreBackend:
 
     def delete(self, col, id):
         self.db.collection(f"hive_{col}").document(id).delete()
+
+    def get(self, col, id):
+        d = self.db.collection(f"hive_{col}").document(id).get()
+        return d.to_dict() if d.exists else None
+
+    def incr(self, col, id, fields):
+        from google.cloud import firestore
+        self.db.collection(f"hive_{col}").document(id).set({k: firestore.Increment(v) for k, v in fields.items()}, merge=True)
 
 
 class LocalBlobs:

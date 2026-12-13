@@ -102,3 +102,33 @@ def test_dataset_notice_has_a_floor_for_admins():
     c.post("/api/admin/review", json={"kind": "dataset", "id": "ds-o", "decision": "approve", "notice_days": -5}, headers=OWNER)
     assert main.store.get("datasets", "ds-o")["status"] == "approved"  # owner may skip, but never negative
     assert main.store.get("datasets", "ds-o")["notice_until"] is None
+
+
+def test_old_server_copy_stops_writing_when_replaced():
+    main.claim_leader()
+    assert main.still_leader() and not main.store.readonly
+    main.store.b.save("meta", "leader", {"id": "newer-copy", "t": 0})  # a newer copy took over
+    assert not main.still_leader() and main.store.readonly
+    import pytest
+    with pytest.raises(RuntimeError):
+        main.store.put("jobs", "x", {"id": "x"})
+    main.store.readonly = False
+    main.claim_leader()
+
+
+def test_seed_cannot_wipe_a_project():
+    job("keep-me", round=17, accepted=40)
+    r = c.post("/api/admin/job", json={"id": "keep-me", "title": "Keep", "purpose": "p" * 50,
+                                       "recipe": main.store.get("jobs", "keep-me")["recipe"]}, headers=OWNER)
+    assert r.status_code == 409 and main.store.get("jobs", "keep-me")["round"] == 17
+
+
+def test_totals_only_go_up():
+    before = main.store.b.get("meta", "totals") or {}
+    main.count_work({"id": "j"}, 2.0, 5e12)
+    after = main.store.b.get("meta", "totals")
+    assert after["updates"] == before.get("updates", 0) + 1 and after["flops"] == before.get("flops", 0) + 5e12
+    main._tot_cache[0] = 0
+    assert c.get("/api/stats").json()["updates"] >= after["updates"]
+    n = c.get("/api/admin/network", headers=OWNER).json()
+    assert n["now"]["updates_1h"] >= 1 and "cores" in n["now"]

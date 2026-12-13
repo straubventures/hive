@@ -54,6 +54,7 @@
       <p style="margin:0">Signed in as <strong id="who-name"></strong></p>
       <div class="actions" style="margin:0"><button class="btn btn-small" type="button" id="refresh">Refresh</button><button class="btn btn-small" type="button" id="logout">Sign out</button></div>
     </div>
+    <div id="network" hidden></div>
     <div id="console" aria-live="polite"></div>
   </div>
 </section>
@@ -93,6 +94,7 @@
     $("#login").hidden = true; $("#login-msg").innerHTML = ""; $("#who").hidden = false;
     $("#who-name").textContent = me.owner ? "the owner" : me.name;
     load();
+    loadNetwork(); clearInterval(window.__net); window.__net = setInterval(loadNetwork, 10000);
   }
   $("#login").addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -138,6 +140,34 @@
       <div class="actions">${buttons.map(([d, label, cls, ask]) => `<button type="button" class="btn btn-small ${cls || ""}" data-d="${esc(d)}" ${ask ? `data-ask="${esc(ask)}"` : ""}>${esc(label)}</button>`).join("")}</div>
       <div class="msg" aria-live="polite"></div>
     </form>`;
+
+  // ---- Network now: every computer connected, what it offers, and the work actually done ----
+  const flopsTxt = (f) => f >= 1e15 ? (f / 1e15).toFixed(2) + " PFLOP/s" : f >= 1e12 ? (f / 1e12).toFixed(2) + " TFLOP/s" : f >= 1e9 ? (f / 1e9).toFixed(1) + " GFLOP/s" : Math.round(f / 1e6) + " MFLOP/s";
+  const big = (f) => f >= 1e15 ? (f / 1e15).toFixed(3) + " PFLOP" : (f / 1e12).toFixed(1) + " TFLOP";
+  function spark(points, key, label) {
+    if (points.length < 2) return `<p class="small mute">${label}: history builds up every 5 minutes</p>`;
+    const W = 320, Hh = 48, vals = points.map((p) => p[key] || 0), max = Math.max(1, ...vals);
+    const d = vals.map((v, i) => `${(i / (vals.length - 1) * W).toFixed(1)},${(Hh - 2 - v / max * (Hh - 4)).toFixed(1)}`).join(" ");
+    return `<figure style="margin:0"><figcaption class="small mute">${label} · last ${Math.round((points.at(-1).t - points[0].t) / 3600)}h · peak ${key === "flops_per_s_10m" ? flopsTxt(max) : max}</figcaption>
+      <svg viewBox="0 0 ${W} ${Hh}" width="100%" height="${Hh}" role="img" aria-label="${label} over time"><polyline points="${d}" fill="none" stroke="currentColor" stroke-width="2"/></svg></figure>`;
+  }
+  async function loadNetwork() {
+    const box = $("#network");
+    let n; try { n = await call("/api/admin/network"); } catch (e) { return; }
+    const x = n.now, t = n.totals || {}, pk = n.peak || {};
+    const jobs = Object.entries(x.by_job).map(([j, c]) => `${esc(j)} ${c}`).join(" · ") || "none";
+    box.hidden = false;
+    box.innerHTML = `<section class="q-section"><h2>Network now <span class="mute small" style="font-weight:600">updates every 10s</span></h2>
+      <div class="grid-4 stats-grid">
+        <div class="card"><div class="small mute">Computers online</div><div class="stat-big">${x.online}</div><div class="small mute">${x.apps} app · ${x.tabs} browser tab${x.tabs === 1 ? "" : "s"}</div></div>
+        <div class="card"><div class="small mute">Offered right now</div><div class="stat-big">${x.cores} cores</div><div class="small mute">${x.ram_gb} GB memory · ${x.gpus} GPU${x.gpus === 1 ? "" : "s"}${x.vram_gb ? " (" + x.vram_gb + " GB)" : ""}</div></div>
+        <div class="card"><div class="small mute">Training this minute</div><div class="stat-big">${x.training_now}</div><div class="small mute">${jobs}</div></div>
+        <div class="card"><div class="small mute">Work delivered</div><div class="stat-big">${flopsTxt(x.flops_per_s_10m)}</div><div class="small mute">last 10 min · ${flopsTxt(x.flops_per_s_1h)} over the hour · ${x.updates_1h} accepted</div></div>
+      </div>
+      <div class="grid-2" style="margin-top:12px">${spark(n.history, "online", "Computers online")}${spark(n.history, "flops_per_s_10m", "Work delivered")}</div>
+      <p class="small mute">All time: ${big(t.flops || 0)} of accepted training · ${t.updates || 0} accepted pieces · ${(t.credits || 0).toFixed(1)} credits earned. Peaks: ${pk.online || 0} computers, ${pk.cores || 0} cores, ${flopsTxt(pk.flops_per_s_10m || 0)}.
+      "Online" means a computer talked to the server in the last 5 minutes; "work delivered" counts only accepted updates. These totals are kept in the database and only go up.</p></section>`;
+  }
 
   async function load() {
     const box = $("#console");

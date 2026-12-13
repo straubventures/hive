@@ -1,4 +1,7 @@
 /* Hive site helpers: nav, fetch, escaping, formatting. No tracking, no cookies. */
+// Phones and tablets: there's no app for them, so app links are hidden (see .is-mobile in site.css).
+if (/Mobi|Android|iPhone|iPad/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Mac/.test(navigator.platform)))
+  document.documentElement.classList.add("is-mobile");
 (function () {
   "use strict";
   const H = (window.Hive = {});

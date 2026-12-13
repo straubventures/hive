@@ -32,6 +32,7 @@ class JobState:
 class Coordinator:
     def __init__(self, store, blobs, ledger):
         self.on_done = None  # called when a job finishes (main.py refunds unspent credits)
+        self.on_work = None  # called for each accepted update (main.py keeps running totals)
         self.s, self.b, self.ledger = store, blobs, ledger
         self.state: dict[str, JobState] = {}
         self.lock = threading.RLock()
@@ -238,6 +239,8 @@ class Coordinator:
                 return False, "already credited", 0
             recipes.spend(job, credits)
             job["compute_flops"] = job.get("compute_flops", 0) + recipes.task_flops(job["recipe"])
+            if self.on_work:
+                self.on_work(job, credits, recipes.task_flops(job["recipe"]))
             job["accepted"] = job.get("accepted", 0) + 1
             job.setdefault("contributors", {})
             fp = pub[:16]

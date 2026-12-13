@@ -187,3 +187,17 @@ def memory_mb(r: dict) -> int:
     else:
         act = t["batch_size"] * c.get("width", 32) * c.get("size", 28) ** 2 * 4 * 8
     return int((p * 16 + act) / 1e6 * 1.5) + 400
+
+
+# Ready-made model sizes for proposals (the website's "Kind of model" list uses the same three).
+PRESETS = {
+    "story-small": {"label": "Story writer, small (3M parameters)", "kind": "text",
+                    "recipe": {"arch": "tiny-gpt", "config": {"n_layer": 4, "n_head": 4, "n_embd": 256, "block_size": 256},
+                               "train": {"lr": 1e-3, "batch_size": 16, "local_steps": 100, "rounds": 100, "updates_per_round": 4}}},
+    "story-medium": {"label": "Story writer, medium (10M parameters)", "kind": "text",
+                     "recipe": {"arch": "tiny-gpt", "config": {"n_layer": 6, "n_head": 6, "n_embd": 384, "block_size": 256},
+                                "train": {"lr": 6e-4, "batch_size": 16, "local_steps": 100, "rounds": 200, "updates_per_round": 6}}},
+    "image-small": {"label": "Image classifier (0.4M parameters)", "kind": "image",
+                    "recipe": {"arch": "small-cnn", "config": {"channels": 1, "size": 28, "classes": 10, "width": 32},
+                               "train": {"lr": 1e-3, "batch_size": 64, "local_steps": 60, "rounds": 40, "updates_per_round": 3}}},
+}

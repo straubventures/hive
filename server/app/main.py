@@ -337,15 +337,86 @@ def pub_dataset(d):
         "val_shard": {"sha256": d["val_shard"]["sha256"]} if d.get("val_shard") else None}
 
 
+# ---------------- network totals and the live network view ----------------
+_tot_cache = [0.0, {}]
+
+
+def totals() -> dict:
+    """Running totals kept in the database with atomic increments: they only ever go up."""
+    if time.time() - _tot_cache[0] > 20:
+        try:
+            _tot_cache[1] = store.fresh("meta", "totals") or {}
+        except Exception:
+            _tot_cache[1] = store.get("meta", "totals") or {}
+        _tot_cache[0] = time.time()
+    return _tot_cache[1]
+
+
+def count_work(job, credits, flops):
+    try:
+        store.incr("meta", "totals", {"flops": flops, "updates": 1, "credits": credits})
+        _recent.append((time.time(), flops, job["id"]))
+    except Exception as e:
+        print("totals:", e)
+
+
+_recent: list = []      # (t, flops, job) for accepted work, last hour, memory only
+_net_last = [0.0]
+
+
+def network_now() -> dict:
+    t = time.time()
+    while _recent and _recent[0][0] < t - 3600:
+        _recent.pop(0)
+    online = [p for p, s in _last_seen.items() if s > t - 300]
+    offers = [(store.get("workers", p) or {}).get("offer") or {} for p in online]
+    tabs = sum(1 for o in offers if o.get("client") == "tab")
+    leases = [l for l in store.all("leases") if l.get("expires", 0) > t]
+    by_job = {}
+    for l in leases:
+        by_job[l["job"]] = by_job.get(l["job"], 0) + 1
+    f10 = sum(f for (ts, f, _) in _recent if ts > t - 600)
+    f60 = sum(f for (_, f, _) in _recent)
+    return {"t": int(t), "online": len(online), "apps": len(online) - tabs, "tabs": tabs,
+            "cores": sum(int(o.get("cores", 0)) for o in offers), "ram_gb": round(sum(float(o.get("ram_gb", 0)) for o in offers), 1),
+            "gpus": sum(1 for o in offers if o.get("gpu")), "vram_gb": round(sum(float(o.get("vram_gb", 0)) for o in offers), 1),
+            "training_now": len(leases), "by_job": by_job,
+            "flops_per_s_10m": round(f10 / 600), "flops_per_s_1h": round(f60 / 3600),
+            "updates_1h": len(_recent)}
+
+
+def record_network():
+    """Every 5 minutes, keep a snapshot (last 7 days) in the database, plus all-time peaks."""
+    if time.time() - _net_last[0] < 300:
+        return
+    _net_last[0] = time.time()
+    n = network_now()
+    h = store.get("meta", "net-history") or {"points": [], "peak": {}}
+    h["points"] = (h["points"] + [{k: n[k] for k in ("t", "online", "tabs", "cores", "gpus", "training_now", "flops_per_s_10m")}])[-2016:]
+    for k in ("online", "cores", "gpus", "flops_per_s_10m"):
+        h["peak"][k] = max(h["peak"].get(k, 0), n[k])
+    store.put("meta", "net-history", h)
+
+
+@app.get("/api/admin/network")
+def admin_network(authorization: str | None = Header(None)):
+    admin(authorization)
+    h = store.get("meta", "net-history") or {"points": [], "peak": {}}
+    return {"now": network_now(), "totals": totals(), "history": h["points"][-288:], "peak": h["peak"],
+            "flops_per_credit": recipes.FLOPS_PER_CREDIT}
+
+
 # ---------------- public ----------------
 @app.get("/api/stats")
 def stats():
     jobs = store.all("jobs")
-    flops = sum(j.get("compute_flops", 0) for j in jobs)
+    tot = totals()
+    flops = max(tot.get("flops", 0), sum(j.get("compute_flops", 0) for j in jobs))
+    updates = max(tot.get("updates", 0), sum(j.get("accepted", 0) for j in jobs))
     return {"online": len([t for t in _last_seen.values() if t > time.time() - 300]),
             "members": len(store.all("workers")), "training": sum(j["status"] == "running" for j in jobs),
-            "finished": sum(j["status"] == "done" for j in jobs), "updates": sum(j.get("accepted", 0) for j in jobs),
-            "pflops": round(flops / 1e15, 2), "datasets": sum(d["status"] == "approved" for d in store.all("datasets")),
+            "finished": sum(j["status"] == "done" for j in jobs), "updates": updates,
+            "pflops": round(flops / 1e15, 2 if flops >= 1e13 else 4), "datasets": sum(d["status"] == "approved" for d in store.all("datasets")),
             "server_key": SERVER_PUB}
 
 
@@ -354,6 +425,16 @@ def catalog():
     return {"archs": recipes.LIMITS, "data_kind": recipes.DATA_KIND, "train": recipes.TRAIN_LIMITS,
             "max_params": recipes.MAX_PARAMS, "flops_per_credit": recipes.FLOPS_PER_CREDIT,
             "datasets": [pub_dataset(d) for d in store.all("datasets") if d["status"] == "approved"]}
+
+
+@app.get("/api/presets")
+def presets():
+    """Ready-made model sizes for proposals, with what each costs."""
+    out = {}
+    for k, p in recipes.PRESETS.items():
+        r = p["recipe"]
+        out[k] = {**p, "params": recipes.param_count({**r, "dataset": "x"}), "cost": recipes.job_cost({**r, "dataset": "x"})}
+    return out
 
 
 @app.post("/api/estimate")
@@ -535,7 +616,8 @@ def round_offer(o: dict) -> dict:
         except (TypeError, ValueError):
             return 0
     return {"cores": int(num("cores", 1, 256)), "ram_gb": num("ram_gb", 1, 1024), "gpu": bool(o.get("gpu")),
-            "vram_gb": num("vram_gb", 1, 256) if o.get("gpu") else 0, "disk_gb": num("disk_gb", 1, 1000)}
+            "vram_gb": num("vram_gb", 1, 256) if o.get("gpu") else 0, "disk_gb": num("disk_gb", 1, 1000),
+            "client": "tab" if o.get("client") == "tab" else "app"}
 
 
 @app.post("/api/worker/hello")
@@ -882,6 +964,7 @@ def refund_job(j):
 
 
 coord.on_done = refund_job
+coord.on_work = count_work
 
 
 @app.post("/api/admin/review")
@@ -1004,6 +1087,9 @@ async def admin_job(req: Request, authorization: str | None = Header(None)):
     o = await req.json()
     r = recipes.validate(o["recipe"])
     jid = o.get("id") or secrets.token_hex(4)
+    old = store.get("jobs", jid)
+    if old and old.get("status") != "rejected":  # re-running a seed script must never wipe a project's progress
+        raise HTTPException(409, f"a project with id {jid} already exists ({old.get('status')}, round {old.get('round')})")
     j = {"id": jid, "title": clean(o["title"], 80), "purpose": clean(o["purpose"], 1200), "recipe": r,
          "status": "review", "kind": "commons", "proposer": "Hive", "created": now(), "round": 0,
          "history": [], "cost": recipes.job_cost(r)}
@@ -1012,8 +1098,30 @@ async def admin_job(req: Request, authorization: str | None = Header(None)):
 
 
 # ---------------- background + static ----------------
+INSTANCE = secrets.token_hex(8)
+STARTED = time.time()
+
+
+def claim_leader():
+    store.put("meta", "leader", {"id": INSTANCE, "t": now()})
+
+
+def still_leader() -> bool:
+    try:
+        cur = store.fresh("meta", "leader") or {}
+    except Exception:
+        return True  # can't tell; keep going rather than stall
+    if cur.get("id") not in (None, INSTANCE):
+        if not store.readonly:
+            print("a newer copy of the server took over; this copy stops writing")
+        store.readonly = True
+        return False
+    return True
+
+
 @app.on_event("startup")
 async def _bg():
+    claim_leader()
     try:
         await outbox.start()
     except Exception as e:
@@ -1029,9 +1137,16 @@ async def _bg():
     asyncio.create_task(pump())
 
     async def loop():
+        reloaded = False
         while True:
             await asyncio.sleep(30)
+            if not still_leader():
+                continue
+            if not reloaded and time.time() - STARTED > 75:
+                # the copy we replaced has stopped writing by now; pick up anything it saved after we started
+                await asyncio.to_thread(store.reload); reloaded = True
             try:
+                record_network()
                 await asyncio.to_thread(coord.tick)
                 for d in store.all("datasets"):
                     if d["status"] == "notice" and d.get("notice_until") and d["notice_until"] < now():
