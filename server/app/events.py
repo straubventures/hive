@@ -21,7 +21,7 @@ class Outbox:
         """Record an event once. Returns False if it was already recorded."""
         eid = "ev-" + sha256(f"{type_}:{dedup}".encode())[:32]
         with self.lock:
-            if self.s.get("events", eid):
+            if self.s.exists("events", eid):  # memory, or the backend for events older than the window
                 return False
             ev = {"id": eid, "type": type_, "key": key, "t": int(time.time()), "data": data}
             self.s.put("events", eid, ev)

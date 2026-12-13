@@ -6,7 +6,7 @@ Every identity is a PAIR of signing keys made on the device:
 Every signature contains both, and BOTH must verify. An attacker would have to
 break the post-quantum scheme AND the classical one. The member id is a hash of
 the two public keys; nothing else identifies anyone."""
-import base64, hashlib, os, time
+import base64, collections, hashlib, os, threading, time
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PrivateKey, MLDSA65PublicKey
 from cryptography.hazmat.primitives import serialization as ser
@@ -66,6 +66,30 @@ def verify(bundle: str, msg: bytes, sig: str) -> bool:
         return True
     except (InvalidSignature, ValueError, TypeError):
         return False
+
+
+_vcache: "collections.OrderedDict[bytes, bool]" = collections.OrderedDict()
+_vlock = threading.Lock()
+VCACHE_MAX = 2048
+
+
+def verify_cached(bundle: str, msg: bytes, sig: str) -> bool:
+    """verify(), remembering the last few thousand results. The answer depends only on the
+    three inputs, so a repeat is answered from memory (keyed by a hash, so the cache stays
+    small: ~2k entries of 32 bytes). Request auth rejects replays before verifying, so hits
+    there are rare; it helps callers that check the same signed blob again."""
+    k = hashlib.sha256(b"%d:%s\0%d:%s\0%s" % (len(bundle), bundle.encode(), len(msg), msg, sig.encode())).digest()
+    with _vlock:
+        hit = _vcache.get(k)
+        if hit is not None:
+            _vcache.move_to_end(k)
+            return hit
+    ok = verify(bundle, msg, sig)
+    with _vlock:
+        _vcache[k] = ok
+        while len(_vcache) > VCACHE_MAX:
+            _vcache.popitem(last=False)
+    return ok
 
 
 # ---- request auth: proves you hold the keys, reveals nothing else ----

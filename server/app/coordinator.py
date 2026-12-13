@@ -30,6 +30,23 @@ SKIP_ROUND = "This round finished before your piece arrived. No penalty — grab
 SKIP_EXPIRED = "Your piece's time ran out before it arrived. No penalty — grabbing a fresh piece."
 SKIP_PAUSED = "This project was paused before your piece arrived. No penalty — grabbing a piece from another project."
 SKIPS = (SKIP_ROUND, SKIP_EXPIRED, SKIP_PAUSED)
+
+# Accepted pieces per member and project live in sharded docs ("contrib/<job>--<nn>": {member
+# prefix: count}), not in the job doc, which would pass Firestore's 1 MiB limit at ~20k members.
+# The job keeps the distinct count and the top TOP_CONTRIBUTORS. 64 shards hold ~2M members.
+CONTRIB_SHARDS = 64
+TOP_CONTRIBUTORS = 20
+
+
+def contrib_shard(jid: str, fp: str) -> str:
+    return f"{jid}--{int(sha256(fp.encode())[:8], 16) % CONTRIB_SHARDS:02x}"
+
+
+def contributor_count(job: dict) -> int:
+    """Distinct members with accepted work on a project (the public `contributors` number)."""
+    if "contributor_count" in job:
+        return job["contributor_count"]
+    return len(job.get("contributors") or {})
 log = logging.getLogger("hive.coordinator")
 
 
@@ -362,13 +379,53 @@ class Coordinator:
         if self.on_work:
             self.on_work(job, credits, recipes.task_flops(job["recipe"]))
         job["accepted"] = job.get("accepted", 0) + 1
-        job.setdefault("contributors", {})
-        fp = pub[:16]
-        job["contributors"][fp] = job["contributors"].get(fp, 0) + 1
+        self.count_contribution(job, pub[:16])
         self.s.put("jobs", job["id"], job)
         self.maybe_close(job)
         how = "got better" if v_new < v_base else "held steady"
         return True, f"accepted: the model {how} on test data it never trained on (error {v_base:.3f} → {v_new:.3f}; lower is better)", credits
+
+    def count_contribution(self, job, fp):
+        """One more accepted piece from member prefix `fp` (caller holds the lock)."""
+        if "contributors" in job:  # a job doc from before the move
+            self._migrate_job(job)
+        sid = contrib_shard(job["id"], fp)
+        had = (self.s.get("contrib", sid) or {}).get(fp, 0)
+        self.s.incr("contrib", sid, {fp: 1})
+        if not had:
+            job["contributor_count"] = contributor_count(job) + 1
+        top = [t for t in job.get("top_contributors", []) if t[0] != fp] + [[fp, had + 1]]
+        top.sort(key=lambda t: (-t[1], t[0]))  # counts only grow, so this stays the exact top N
+        job["top_contributors"] = top[:TOP_CONTRIBUTORS]
+
+    def _migrate_job(self, job):
+        """Move job['contributors'] into the shards. Idempotent: a shard keeps the larger count, and
+        the job's count and top list are recomputed from every shard."""
+        old = job.pop("contributors", None) or {}
+        parts: dict = {}
+        for fp, n in old.items():
+            parts.setdefault(contrib_shard(job["id"], fp), {})[fp] = n
+        for sid, part in parts.items():
+            doc = dict(self.s.get("contrib", sid) or {})
+            for fp, n in part.items():
+                doc[fp] = max(doc.get(fp, 0), n)
+            self.s.put("contrib", sid, doc)
+        everyone = {}
+        for i in range(CONTRIB_SHARDS):
+            everyone.update(self.s.get("contrib", f"{job['id']}--{i:02x}") or {})
+        job["contributor_count"] = len(everyone)
+        job["top_contributors"] = [[fp, n] for fp, n in sorted(everyone.items(), key=lambda t: (-t[1], t[0]))[:TOP_CONTRIBUTORS]]
+
+    def migrate_contributors(self) -> int:
+        """At startup: move every job's contributors into the shards. Returns jobs moved."""
+        moved = 0
+        for job in list(self.s.all("jobs")):
+            if "contributors" in job:
+                with self.lock:
+                    self._migrate_job(job)
+                    self.s.put("jobs", job["id"], job)
+                moved += 1
+        return moved
 
     @torch.no_grad()
     def _check(self, job, st, rnd, base, delta, norms):

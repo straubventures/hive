@@ -9,6 +9,7 @@ from hive_core import recipes, signing
 from hive_core.signing import sha256, fingerprint, same_fp
 from . import screen, mfa, safety, notify, ledger_chain
 from .store import from_env
+from . import store as store_mod
 from .coordinator import Coordinator, SKIPS
 from . import coordinator as coord_mod
 from .events import Outbox
@@ -44,6 +45,11 @@ app = FastAPI(title="Hive", docs_url="/api/docs", redoc_url=None)
 _seen_sigs: dict[str, float] = {}
 _rate: dict[str, list[float]] = {}
 _last_seen: dict[str, float] = {}  # memory only, never persisted
+# Hybrid signature checks (~0.35 ms of CPU each) run here, not on the event loop: the crypto
+# releases the GIL, so they use several cores, and they don't queue behind the I/O pool's
+# threads that wait on the coordinator lock.
+from concurrent.futures import ThreadPoolExecutor
+_verify_pool = ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 2), thread_name_prefix="hive-verify")
 
 
 def now():
@@ -115,6 +121,10 @@ coord = Coordinator(store, blobs, ledger)
 # Hidden per-round validation seeds come from this; stable across restarts, never published.
 coord.val_secret = hashlib.sha256(b"hive-validation-secret:" + SERVER_KEY.raw).digest()
 coord.lease_secret = hashlib.sha256(b"hive-lease-secret:" + SERVER_KEY.raw).digest()
+try:  # per-member contribution counts move out of job docs into sharded docs (idempotent)
+    coord.migrate_contributors()
+except Exception as e:
+    print("contributors migration:", e)
 try:  # chain ledger lines written before the hash chain existed (idempotent)
     ledger_chain.backfill(store)
 except Exception as e:
@@ -131,10 +141,14 @@ async def signed(req: Request) -> tuple[str, bytes]:
         raise HTTPException(401, "clock skew too large; check your computer's time")
     if sig in _seen_sigs:
         raise HTTPException(401, "replayed request")
-    if not signing.verify(bundle, signing.auth_message(req.method, req.url.path, int(ts), body), sig):
+    # Claim the signature before verifying off the loop, so a copy sent while the first is being
+    # checked is still a replay; a signature that fails is released again.
+    _seen_sigs[sig] = time.time()
+    msg = signing.auth_message(req.method, req.url.path, int(ts), body)
+    if not await asyncio.get_running_loop().run_in_executor(_verify_pool, signing.verify_cached, bundle, msg, sig):
+        _seen_sigs.pop(sig, None)
         raise HTTPException(401, "bad signature")
     pub = signing.key_id(bundle)  # member id = hash of both public keys
-    _seen_sigs[sig] = time.time()
     hits = [t for t in _rate.get(pub, []) if t > time.time() - 60]
     if len(hits) > 60:
         raise HTTPException(429, "slow down")
@@ -327,7 +341,7 @@ def pub_job(j, full=False):
     out["labels"] = job_labels(j) if j.get("recipe", {}).get("arch") == "small-cnn" else None
     out["params"] = recipes.param_count(j["recipe"])
     out["memory_mb"] = recipes.memory_mb(j["recipe"])
-    out["contributors"] = len(j.get("contributors", {}))
+    out["contributors"] = coord_mod.contributor_count(j)
     if j.get("kind") != "ops" and j.get("status") == "running" and out["credits_left"] <= 0:
         out["share"] = round(coord.vote_shares().get(j["id"], 0), 4)  # share of the vote-shared computers
     h = j.get("history", [])
@@ -600,8 +614,10 @@ def dataset(did: str):
 
 def get_ledger(limit: int = 100, who: str | None = None, cursor: int | None = None, order: str = "desc"):
     """Ledger lines, newest first (order=asc: oldest first). `who` accepts 64-bit and old 32-bit fingerprints."""
-    match = (lambda e: same_fp(e.get("who"), who.strip().lower())) if who else None
-    return ledger_chain.page(store, limit, cursor, order, match)
+    q = (who or "").strip().lower()
+    match = (lambda e: same_fp(e.get("who"), q)) if who else None
+    any_of = ("who", [q, q[:12]]) if len(q) == 22 else None  # a 12-char legacy label also matches longer ones: scan
+    return ledger_chain.page(store, limit, cursor, order, match, any_of)
 
 
 @app.get("/api/ledger")
@@ -1393,6 +1409,8 @@ async def _bg():
                 week = now() - 7 * 86400
                 for d in [d for d in list(store.data["idem"].items()) if d[1].get("t", 0) < week]:
                     store.delete("idem", d[0])
+                for c in store_mod.WINDOWS:  # older ledger lines / events stay in the backend only
+                    await asyncio.to_thread(store.trim, c, True)
             except Exception as e:  # keep the loop alive
                 print("tick error:", type(e).__name__, e)
     asyncio.create_task(loop())
@@ -1444,7 +1462,12 @@ def worker_source(origin: str) -> tuple[bytes, str]:
 def worker_version(req: Request):
     """The newest worker source, signed with the server key so installed apps can trust the update."""
     _, sha = worker_source(_origin(req))
-    return {"sha": sha, "sig": SERVER_KEY.sign(f"hive-worker-src:{sha}".encode())}
+    if _ver_sig.get("sha") != sha:  # every installed app asks every 30 min; sign each version once
+        _ver_sig.update(sha=sha, sig=SERVER_KEY.sign(f"hive-worker-src:{sha}".encode()))
+    return {"sha": sha, "sig": _ver_sig["sig"]}
+
+
+_ver_sig: dict = {}
 
 
 @app.get("/dl/hive-src.tar.gz")
@@ -1662,7 +1685,7 @@ def model_page(id: str | None = None):
         page = page.replace("</head>", '<meta name="robots" content="noindex">\n</head>', 1)
     h = j.get("history") or []
     facts = [("Status", STATUS_WORDS.get(j.get("status"), j.get("status"))), ("Parameters", _params(j)),
-             ("Contributors", len(j.get("contributors", {}))), ("Updates accepted", j.get("accepted") or 0),
+             ("Contributors", coord_mod.contributor_count(j)), ("Updates accepted", j.get("accepted") or 0),
              ("Test loss (data it never trained on)", round(h[-1]["val_loss"], 3) if h and isinstance(h[-1].get("val_loss"), (int, float)) else None)]
     dl = "".join(f"<div><dt>{e(k)}</dt><dd>{e(str(v))}</dd></div>" for k, v in facts if v not in (None, ""))
     links = [f'<a href="/api/jobs/{_quote(j["id"])}/package.zip">Download the model (weights, code and a script)</a>'] if j.get("weights_blob") else []
