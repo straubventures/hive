@@ -21,6 +21,15 @@ VAL_BATCH = 16
 UPLOAD_TOPK = None
 HEAVY_CLIPS_LIMIT = 3   # heavily clipped updates (of a key's last 10 merged) before it counts as bad work
 SECRET_VAL_BATCH = 32  # hidden examples drawn fresh each round; never sent to workers
+# Pieces handed out per round beyond updates_per_round, for computers that drop out or run slow.
+# Past this a round is full: computers go to another project, or wait briefly for the next round.
+LEASE_OVERSHOOT = 0.25
+# Answers for a piece the server really handed out that can no longer be used. Never the
+# computer's fault: no credits, no bad mark, and the app quietly fetches a new piece.
+SKIP_ROUND = "This round finished before your piece arrived. No penalty — grabbing a fresh piece."
+SKIP_EXPIRED = "Your piece's time ran out before it arrived. No penalty — grabbing a fresh piece."
+SKIP_PAUSED = "This project was paused before your piece arrived. No penalty — grabbing a piece from another project."
+SKIPS = (SKIP_ROUND, SKIP_EXPIRED, SKIP_PAUSED)
 log = logging.getLogger("hive.coordinator")
 
 
@@ -51,6 +60,9 @@ class Coordinator:
         # Secret for the hidden per-round validation sample. main.py derives it from the server key
         # so it survives restarts; the random fallback is only for tools that build a bare Coordinator.
         self.val_secret = secrets.token_bytes(32)
+        # Secret that makes task ids self-checking (main.py derives it from the server key), so a
+        # piece that was really handed out is recognised even after its lease record is gone.
+        self.lease_secret = secrets.token_bytes(32)
         torch.set_num_threads(2)
         # Updates checked at the same time (each check is two small forward passes with 2 threads).
         self.check_slots = threading.BoundedSemaphore(max(1, min(4, (os.cpu_count() or 2) // 2)))
@@ -135,6 +147,34 @@ class Coordinator:
             sval = st.sval = (rnd, b, float(base.loss(b)))
         return sval[2], float(trial.loss(sval[1]))
 
+    # ---------- task ids ----------
+    # A task id is "<random>-<round>-<mac>", the mac binding the random part, project, round and
+    # key. Lease records are dropped when a round merges or a lease runs out; the mac still shows
+    # that this server gave this piece to this key, so a late piece is a no-penalty skip, while a
+    # made-up id still counts as a rejection.
+    def _tid_mac(self, rnd_part, job_id, rnd, pub):
+        msg = f"hive-lease:{rnd_part}:{job_id}:{int(rnd)}:{pub}".encode()
+        return hmac.new(self.lease_secret, msg, hashlib.sha256).hexdigest()[:24]
+
+    def new_tid(self, job_id, rnd, pub):
+        r = secrets.token_hex(8)
+        return f"{r}-{int(rnd)}-{self._tid_mac(r, job_id, rnd, pub)}"
+
+    def issued(self, tid, pub):
+        """(job, round) if this server issued task `tid` to `pub`, else None."""
+        m = re.fullmatch(r"([0-9a-f]{16})-(\d{1,9})-([0-9a-f]{24})", str(tid))
+        if not m:
+            return None
+        rnd = int(m.group(2))
+        for j in self.s.all("jobs"):
+            if hmac.compare_digest(self._tid_mac(m.group(1), j["id"], rnd, pub), m.group(3)):
+                return j, rnd
+        return None
+
+    def round_cap(self, job):
+        upr = job["recipe"]["train"]["updates_per_round"]
+        return upr + max(1, math.ceil(upr * LEASE_OVERSHOOT))
+
     # ---------- job lifecycle ----------
     def start_job(self, job):
         """Create round-0 weights for an approved job."""
@@ -150,14 +190,16 @@ class Coordinator:
         job["history"].append({"round": 0, "val_loss": round(vl, 4), "updates": 0, "t": int(time.time())})
         self.s.put("jobs", job["id"], job)
 
-    def pick_job(self, ram_mb, exclude=(), archs=None):
+    def pick_job(self, ram_mb, exclude=(), archs=None, info=None):
         """Every project is treated the same; there are no special ones. Order:
         1. network operations (verification, evaluation, screening), at most OPS_SHARE_CAP;
         2. funded projects (credits from whoever proposed it, or donated by anyone) train
            first, sharing computers by credits left, until those credits are spent;
         3. everything else shares the remaining computers by votes (recipes.commons_shares).
         Within a tier the project furthest below its share gets the next computer.
-        Nobody, including the owner, gets priority for their own research."""
+        Nobody, including the owner, gets priority for their own research.
+        A project whose round already has enough pieces out (accepted + live leases at
+        round_cap) is skipped; if that's why nothing was found, info["full"] is set."""
         now = time.time()
         running = [j for j in self.s.all("jobs") if j.get("status") == "running"]
         live = {j["id"]: sum(1 for l in self.st(j["id"]).leases.values() if l["round"] == j["round"] and l["expires"] > now)
@@ -178,6 +220,10 @@ class Coordinator:
             if recipes.memory_mb(j["recipe"]) > ram_mb:
                 continue
             jid = j["id"]
+            if self.st(jid).count + live[jid] >= self.round_cap(j):
+                if info is not None:
+                    info["full"] = True
+                continue
             need = j["recipe"]["train"]["updates_per_round"] - self.st(jid).count - live[jid]
             if j.get("kind") == "ops":
                 tier, behind = (3 if ops_ok else -1), 0
@@ -221,7 +267,7 @@ class Coordinator:
             shard = shards[job["cursor"] % len(shards)]
             job["cursor"] += 1
             self.s.put("jobs", job["id"], job)
-            tid = secrets.token_urlsafe(12)
+            tid = self.new_tid(job["id"], job["round"], pub)
             st.leases[tid] = {"id": tid, "job": job["id"], "pub": pub, "round": job["round"], "expires": time.time() + LEASE_S, "shard": shard["sha256"]}
             self.s.put("leases", tid, st.leases[tid])
             return {
@@ -258,7 +304,7 @@ class Coordinator:
             if not closed:
                 return self._accept(job, st, tid, pub, ub, dn, v_base, v_new)
         self._delete_blobs([ub])  # the round closed while this update was being checked
-        return False, "round already closed (no penalty)", 0
+        return False, SKIP_PAUSED if job["status"] == "paused" and job["round"] == rnd else SKIP_ROUND, 0
 
     def _claim_and_check(self, tid, pub, raw):
         """Claim the lease (locked), then run the checks (unlocked). Returns (False, reason, 0)
@@ -270,19 +316,30 @@ class Coordinator:
         with self.lock:
             job = next((j for j in self.s.all("jobs") if tid in self.st(j["id"]).leases), None)
             if not job:
-                return False, "unknown or expired task", 0
+                # No lease record: the round merged (which drops its leases), the lease ran out
+                # and was cleaned up, or the id was never ours. Only the last counts against a key.
+                got = self.issued(tid, pub)
+                if not got:
+                    return False, "unknown or expired task", 0
+                j, rnd = got
+                if bad:
+                    return False, bad, 0
+                if j.get("status") == "paused" and j.get("round") == rnd:
+                    return False, SKIP_PAUSED, 0
+                return False, (SKIP_ROUND if j.get("round") != rnd or j.get("status") != "running" else SKIP_EXPIRED), 0
             st = self.st(job["id"])
+            if st.leases[tid]["pub"] != pub:
+                return False, "task belongs to another key", 0  # left in place for its real owner
             lease = st.leases.pop(tid)
             self._drop_lease(tid)
-            if lease["pub"] != pub:
-                return False, "task belongs to another key", 0
-            if lease["expires"] < time.time() - 60:
-                return False, "lease expired", 0
-            stale = lease["round"] != job["round"] or job["status"] != "running"
             if bad:
                 return False, bad, 0
-            if stale:
-                return False, "round already closed (no penalty)", 0
+            if lease["round"] != job["round"] or job["status"] not in ("running", "paused"):
+                return False, SKIP_ROUND, 0
+            if job["status"] == "paused":
+                return False, SKIP_PAUSED, 0
+            if lease["expires"] < time.time() - 60:
+                return False, SKIP_EXPIRED, 0
             rnd = job["round"]
             base = self.base_model(job)
             norms = list(job.get("norms", []))

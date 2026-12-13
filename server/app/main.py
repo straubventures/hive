@@ -9,7 +9,7 @@ from hive_core import recipes, signing
 from hive_core.signing import sha256, fingerprint, same_fp
 from . import screen, mfa, safety, notify, ledger_chain
 from .store import from_env
-from .coordinator import Coordinator
+from .coordinator import Coordinator, SKIPS
 from . import coordinator as coord_mod
 from .events import Outbox
 
@@ -114,6 +114,7 @@ def new_worker(pub):
 coord = Coordinator(store, blobs, ledger)
 # Hidden per-round validation seeds come from this; stable across restarts, never published.
 coord.val_secret = hashlib.sha256(b"hive-validation-secret:" + SERVER_KEY.raw).digest()
+coord.lease_secret = hashlib.sha256(b"hive-lease-secret:" + SERVER_KEY.raw).digest()
 try:  # chain ledger lines written before the hash chain existed (idempotent)
     ledger_chain.backfill(store)
 except Exception as e:
@@ -775,13 +776,17 @@ async def task(req: Request):
     return r or {"task": None, "retry_in": 60}
 
 
+ROUND_FULL = {"task": None, "retry_in": 20, "reason": "every round has all the pieces it needs right now; the next one opens shortly"}
+
+
 def _hand_out(pub, ram_mb, exclude, archs):
     """Pick a project and lease a piece of it. Runs in a thread, never on the event loop: the
     coordinator lock may be held by a submission being recorded or a round being merged."""
     with coord.lock:
-        j = coord.pick_job(ram_mb, exclude=exclude, archs=archs)
+        info = {}
+        j = coord.pick_job(ram_mb, exclude=exclude, archs=archs, info=info)
         if not j:
-            return None
+            return dict(ROUND_FULL) if info.get("full") else None
         t = coord.lease(j, pub)
     t = json.dumps(add_blob_src(t))
     return {"task": t, "sig": SERVER_KEY.sign(t.encode())}
@@ -799,9 +804,13 @@ async def submit(tid: str, req: Request):
         w = store.get("workers", pub) or {}
         return prev["resp"] | {"balance": w.get("credits", 0)}
     ok, reason, credits = await asyncio.to_thread(coord.submit, tid, pub, body, meta)
-    if "unknown or expired" not in reason:
+    skipped = not ok and reason in SKIPS  # a piece we handed out that came too late: never held against anyone
+    if "unknown or expired" not in reason and not skipped:
         store.put("idem", f"task-{tid}", {"t": now(), "pub": pub, "resp": {"accepted": ok, "reason": reason, "credits": credits}})
-    if not ok and "no penalty" not in reason:
+    if skipped:
+        w = store.get("workers", pub) or {}
+        return {"accepted": False, "skipped": True, "reason": reason, "credits": 0, "balance": w.get("credits", 0)}
+    if not ok:
         w = store.get("workers", pub) or new_worker(pub)
         w["rejected"] = w.get("rejected", 0) + 1
         w["recent"] = (w.get("recent", []) + [0])[-20:]

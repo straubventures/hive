@@ -346,8 +346,10 @@ async def worker(i, ident, c, deltas, st, a, deadline):
         r = await call("submit", "POST", f"/api/worker/submit/{task['task_id']}", raw,
                        {"X-Hive-Meta": json.dumps({"loss": 1.0, "steps": task["recipe"]["train"]["local_steps"]})}, timeout=300)
         if r is not None and r.status_code == 200:
-            rs = r.json()["reason"]
-            st.reasons["accepted" if rs.startswith("accepted") else rs.split("(")[0].strip()[:60]] += 1
+            o = r.json()
+            rs = o["reason"]
+            st.reasons["accepted" if rs.startswith("accepted") else "skipped (no penalty)" if o.get("skipped")
+                       else rs.split("(")[0].strip()[:60]] += 1
 
 
 async def probe(c, st, deadline):

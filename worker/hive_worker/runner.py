@@ -262,6 +262,9 @@ class Worker:
             if r["accepted"]:
                 st["tasks_done"] += 1; st["credits_earned"] = round(st["credits_earned"] + r["credits"], 3)
                 config.save_state(st)
+            if r.get("skipped"):  # the round finished (or the project paused) first: no penalty, just take a new piece
+                self.log(r["reason"])
+                return
             self.status["last"] = {**res, **r, "title": task["title"], "round": task["round"], "task_id": task["task_id"]}
             self.log(("✓ +" + str(r["credits"]) + " credits · " if r["accepted"] else "✗ ") + r["reason"])
         finally:
@@ -318,7 +321,7 @@ class Worker:
                 skip = {k: v for k, v in skip.items() if v > time.time()}
                 r = self.c.post("/api/worker/task", {"ram_gb": s["ram_gb"], "skip_jobs": list(skip)})
                 if not r.get("task"):
-                    self.set("waiting", "no work right now"); time.sleep(r.get("retry_in", 60)); continue
+                    self.set("waiting", r.get("reason") or "no work right now"); time.sleep(r.get("retry_in", 60)); continue
                 if not signing.verify(self.server_pub, r["task"].encode(), r["sig"]):
                     raise RuntimeError("task signature invalid; refusing it")
                 t = json.loads(r["task"])

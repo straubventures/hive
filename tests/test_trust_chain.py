@@ -210,6 +210,6 @@ def test_round_closing_during_a_check_is_no_penalty_and_leases_are_not_blocked()
     finally:
         co._check = real
     assert seen["unlocked"]
-    assert (ok, credits) == (False, 0) and "no penalty" in why, why
+    assert (ok, credits) == (False, 0) and "No penalty" in why, why
     assert (main.store.get("workers", pub) or {}).get("credits", 0) == before
     assert not main.coord.b.list(f"jobs/{j['id']}/upd")

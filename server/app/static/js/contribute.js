@@ -404,7 +404,9 @@
         document.title = 'Checking · Hive';
         const res = await HiveID.signedFetch('/api/worker/submit/' + task.task_id, new Uint8Array(out.delta), { 'X-Hive-Meta': JSON.stringify(out.result) });
         $('#tab-balance').textContent = fmt(res.balance);
-        if (res.accepted) {
+        if (res.skipped) {  // the round finished (or the project paused) first: no penalty, just take a new piece
+          log(res.reason); $('#tab-pending').textContent = ''; $('#tab-pay').textContent = '';
+        } else if (res.accepted) {
           announce({ state: 'paid', credits: res.credits });
           stats.done++; stats.earned += res.credits; log(`+${fmt(res.credits, 2)} credits · ${res.reason}`, 'ok');
           for (const id of ['#tab-balance', '#tab-earned']) { const el = $(id); el.classList.remove('pop'); void el.offsetWidth; el.classList.add('pop'); }
