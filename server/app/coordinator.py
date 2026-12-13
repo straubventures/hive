@@ -2,17 +2,24 @@
 
 Each round: workers fetch the current weights plus one data shard, train for
 `local_steps`, and upload only the weight change. The server checks each change
-against a held-out batch, pays credits for accepted work, keeps a running sum,
-and when enough updates arrive applies the averaged change with Nesterov
-momentum to produce the next round's weights."""
-import logging, math, re, secrets, threading, time
+against a held-out batch, pays credits for accepted work, keeps each accepted
+update (as uploaded, int8 or float16), and when enough updates arrive merges them
+with a Byzantine-robust average and an outer optimiser step (hive_core.merge) to
+produce the next round's weights."""
+import hashlib, hmac, logging, math, re, secrets, threading, time
 import torch
-from hive_core import models, recipes, weights, data
+from hive_core import models, recipes, weights, data, merge as merging, delta_codec
 from hive_core.signing import sha256
 
 LEASE_S = 20 * 60
 ROUND_TIMEOUT_S = 25 * 60
 VAL_BATCH = 16
+# Upload format: dense int8 = 52% of the float16 the app sent before (26% of float32) with no loss
+# change in tools/sim_training.py --codec (1.849 vs 1.849 after 10 rounds). Top-10% + error feedback
+# is 13% of float16 but trained clearly worse there (2.364), so it stays off; set e.g. 0.1 to try it.
+UPLOAD_TOPK = None
+HEAVY_CLIPS_LIMIT = 3   # heavily clipped updates (of a key's last 10 merged) before it counts as bad work
+SECRET_VAL_BATCH = 32  # hidden examples drawn fresh each round; never sent to workers
 log = logging.getLogger("hive.coordinator")
 
 
@@ -28,6 +35,8 @@ class JobState:
         self.base = None       # (round, model) cache
         self.val = None        # (round, base_val_loss)
         self.val_batch = None
+        self.updates = []      # this round's accepted updates: {"blob", "pub", "norm"} (raw upload kept as a blob)
+        self.sval = None       # (round, secret batch, base loss on it)
 
 
 class Coordinator:
@@ -37,6 +46,9 @@ class Coordinator:
         self.s, self.b, self.ledger = store, blobs, ledger
         self.state: dict[str, JobState] = {}
         self.lock = threading.RLock()
+        # Secret for the hidden per-round validation sample. main.py derives it from the server key
+        # so it survives restarts; the random fallback is only for tools that build a bare Coordinator.
+        self.val_secret = secrets.token_bytes(32)
         torch.set_num_threads(2)
 
     # ---------- helpers ----------
@@ -46,10 +58,13 @@ class Coordinator:
             job = self.s.get("jobs", jid) or {}
             st.leases = {k: v for k, v in ((l["id"], l) for l in self.s.all("leases") if l.get("job") == jid)}
             p = job.get("partial")
-            if p and p.get("round") == job.get("round"):
+            if p and p.get("round") == job.get("round") and p.get("blob"):
                 raw = self.b.get(p["blob"])
                 if raw:
-                    st.sum, st.count = weights.load(raw), p["count"]
+                    st.sum, st.count = weights.load(raw), p["count"]  # saved by an older version: a plain sum
+            if p and p.get("round") == job.get("round") and p.get("updates"):
+                st.updates = [u for u in p["updates"] if self.b.get(u["blob"]) is not None]
+                st.count = len(st.updates) + (p.get("legacy", 0) if st.sum is not None else 0)
         return self.state[jid]
 
     def _drop_lease(self, tid):
@@ -84,6 +99,34 @@ class Coordinator:
     @torch.no_grad()
     def val_loss(self, m, job):
         return float(m.loss(self.val_batch(job)))
+
+    # Hidden validation: the public check batch above is fixed and public, so an update could be
+    # tuned to it. Each round the server also draws SECRET_VAL_BATCH examples from the held-out
+    # shard with a seed only it knows. The commitment is public during the round; the seed is
+    # published once the round has closed (/api/jobs/{id}/validation), so anyone can re-draw it.
+    def val_seed(self, job_id, rnd) -> int:
+        mac = hmac.new(self.val_secret, f"hive-val:{job_id}:{int(rnd)}".encode(), hashlib.sha256).digest()
+        return int.from_bytes(mac[:8], "big") >> 1  # 63 bits, fits torch.manual_seed
+
+    @staticmethod
+    def val_commit(job_id, rnd, seed) -> str:
+        return sha256(f"hive-val-seed:{job_id}:{int(rnd)}:{int(seed)}".encode())
+
+    def secret_val_batch(self, job, rnd):
+        ds = self.dataset(job)
+        if not ds or not ds.get("val_shard"):
+            raise ValueError("the dataset has no test data yet")
+        shard = data.open_shard(ds["kind"], self.blob(ds["val_shard"]["blob"]), job["recipe"])
+        return shard.batch(SECRET_VAL_BATCH, torch.Generator().manual_seed(self.val_seed(job["id"], rnd)), "cpu")
+
+    @torch.no_grad()
+    def secret_val(self, base, trial, job):
+        """(base loss, trial loss) on this round's hidden sample."""
+        st = self.st(job["id"])
+        if st.sval is None or st.sval[0] != job["round"]:
+            b = self.secret_val_batch(job, job["round"])
+            st.sval = (job["round"], b, float(base.loss(b)))
+        return st.sval[2], float(trial.loss(st.sval[1]))
 
     # ---------- job lifecycle ----------
     def start_job(self, job):
@@ -176,6 +219,9 @@ class Coordinator:
                 "weights": {"sha256": job["weights_sha"], "url": f"/api/blob/{job['weights_blob']}"},
                 "seed": secrets.randbits(31), "expires": int(time.time() + LEASE_S),
                 "credits": recipes.task_credits(job["recipe"]),
+                # Upload format the worker should use (hive_core.delta_codec). Old workers ignore
+                # this and send float16; both are accepted.
+                "upload": {"codec": delta_codec.CODEC, "topk": UPLOAD_TOPK, "error_feedback": True},
             }
 
     def submit(self, tid, pub, raw: bytes, meta: dict):
@@ -193,7 +239,7 @@ class Coordinator:
                 return False, "lease expired", 0
             stale = lease["round"] != job["round"] or job["status"] != "running"
             try:
-                delta = weights.load(raw)
+                delta = delta_codec.decode(raw)  # old float16/float32 uploads and the compact q8 format
             except Exception:
                 return False, "update is not valid safetensors", 0
             base = self.base_model(job) if not stale else None
@@ -227,17 +273,19 @@ class Coordinator:
             v_base = st.val[1]
             if not v_new <= v_base * 1.03 + 0.12:  # slack: one fresh-Adam local run wobbles a nearly-converged model a little
                 return False, f"the model got worse on test data it never trained on (error {v_base:.3f} → {v_new:.3f}; lower is better)", 0
+            s_base, s_new = self.secret_val(base, trial, job)
+            if not s_new <= s_base * 1.03 + 0.12:  # same slack rule; numbers stay private so the hidden sample can't be probed
+                return False, "the model got worse on hidden test examples it never trained on (they change every round)", 0
             # accept
             job["norms"] = (norms + [round(dn, 5)])[-25:]
-            if st.sum is None:
-                st.sum = {k: v.clone() for k, v in delta.items()}
-            else:
-                for k, v in delta.items():
-                    st.sum[k] += v
+            # Each update is kept on its own (as uploaded, so compact) for the robust merge.
+            ub = f"jobs/{job['id']}/upd/r{job['round']}-{tid}.safetensors"
+            self.b.put(ub, raw)
+            st.updates.append({"blob": ub, "pub": pub, "norm": round(dn, 6)})
             st.count += 1
-            pb = f"jobs/{job['id']}/partial.safetensors"
-            self.b.put(pb, weights.dump(st.sum))
-            job["partial"] = {"round": job["round"], "count": st.count, "blob": pb}
+            job["partial"] = {"round": job["round"], "count": st.count, "updates": list(st.updates),
+                              **({"blob": job["partial"]["blob"], "legacy": job["partial"].get("legacy", job["partial"]["count"])}
+                                 if st.sum is not None and (job.get("partial") or {}).get("blob") else {})}
             credits = recipes.task_credits(job["recipe"])
             if not self.ledger(pub, credits, "work", job["id"], dedup=f"work:{tid}"):
                 return False, "already credited", 0
@@ -281,14 +329,25 @@ class Coordinator:
         t = job["recipe"]["train"]
         base = self.base_model(job)
         sd = {k: v.clone() for k, v in weights.state(base).items()}
-        g = {k: -v / st.count for k, v in st.sum.items()}  # pseudo-gradient
+        ups = []
+        for u in st.updates:
+            raw = self.b.get(u["blob"])
+            if raw is not None:
+                ups.append({"delta": delta_codec.decode(raw), "pub": u["pub"]})
+        legacy = st.count - len(st.updates)
+        if st.sum is not None and legacy > 0:  # a plain running sum (older server version, or set directly)
+            ups.append({"delta": st.sum, "pub": None, "weight": legacy})
+        avg, info = merging.aggregate(ups)
         mom = weights.load(self.blob(job["momentum_blob"])) if job.get("momentum_blob") else {}
-        mu, lr = t["outer_momentum"], t["outer_lr"]
-        new_mom = {}
-        for k, gk in g.items():
-            m = mu * mom.get(k, torch.zeros_like(gk)) + gk
-            new_mom[k] = m
-            sd[k] -= lr * (gk + mu * m)
+
+        def score(cand):
+            m = models.build(job["recipe"]["arch"], job["recipe"]["config"])
+            m.load_state_dict(cand, strict=False)
+            m.eval()
+            return self.val_loss(m, job)
+        sd, new_mom, how = merging.outer_step(sd, avg, mom, {"mode": t.get("outer_mode", "adaptive"), "lr": t["outer_lr"],
+                                                             "momentum": t["outer_momentum"]}, score=score)
+        self.note_clipping(ups, info)
         r = job["round"] + 1
         model = models.build(job["recipe"]["arch"], job["recipe"]["config"])
         model.load_state_dict(sd, strict=False)
@@ -300,7 +359,8 @@ class Coordinator:
         job.update(round=r, weights_blob=name, weights_sha=sha256(raw), momentum_blob=f"jobs/{job['id']}/momentum.safetensors")
         self.prune_rounds(job["id"], r)
         vl = self.val_loss(model, job)
-        job["history"].append({"round": r, "val_loss": round(vl, 4), "updates": st.count, "t": int(time.time())})
+        job["history"].append({"round": r, "val_loss": round(vl, 4), "updates": st.count, "t": int(time.time()),
+                               "merge": info["method"], "outer": how["chose"]})
         if job["recipe"]["arch"] == "tiny-gpt" and (r % 5 == 0 or r == t["rounds"]):
             torch.manual_seed(r)
             job["samples"] = (job.get("samples", []) + [{"round": r, "text": model.generate(b"Once upon a time", 160)}])[-6:]
@@ -310,10 +370,33 @@ class Coordinator:
             if self.on_done:  # unspent credits go back to whoever put them in
                 self.on_done(job)
         job.pop("partial", None)
+        for u in st.updates:
+            try:
+                self.b.delete(u["blob"])
+            except Exception:
+                pass
         self.s.put("jobs", job["id"], job)
         for tid in list(st.leases):
             self._drop_lease(tid)
         self.state[job["id"]] = JobState()
+
+    def note_clipping(self, ups, info):
+        """Updates the robust merge had to shrink to less than HEAVY_CLIP of their size count
+        against their key: after HEAVY_CLIPS_LIMIT of the last 10 merged updates, one bad mark
+        goes into the same recent-work record that already pauses assignments for mostly-bad
+        work (main.py). Credits are not touched."""
+        for u, scale in zip(ups, info["clip"]):
+            if not u.get("pub"):
+                continue
+            w = self.s.get("workers", u["pub"])
+            if not w:
+                continue
+            w["clips"] = (w.get("clips", []) + [1 if scale < merging.HEAVY_CLIP else 0])[-10:]
+            if sum(w["clips"]) >= HEAVY_CLIPS_LIMIT:
+                w["recent"] = (w.get("recent", []) + [0])[-20:]
+                w["heavy_clips"] = w.get("heavy_clips", 0) + 1
+                w["clips"] = []
+            self.s.put("workers", u["pub"], w)
 
     def tick(self):
         with self.lock:

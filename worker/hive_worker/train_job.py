@@ -60,7 +60,23 @@ def main(d: Path):
     m.cpu()
     after = weights.state(m)
     delta = {k: (after[k].float() - base[k].float()) for k in base if after[k].is_floating_point()}
-    (d / "delta.safetensors").write_bytes(weights.dump(delta, half=True))
+    up = t.get("upload") or {}
+    if up.get("codec") == "q8":  # compact int8 upload (hive_core.delta_codec); older servers get float16
+        from hive_core import delta_codec
+        ef = None
+        if up.get("error_feedback"):  # what earlier uploads of this project couldn't send (the parent copies it in and out)
+            try:
+                ef = weights.load((d / "ef.safetensors").read_bytes())
+                if set(ef) != set(delta) or any(ef[k].shape != delta[k].shape for k in delta):
+                    ef = {}
+            except Exception:
+                ef = {}
+        raw, new_ef = delta_codec.encode(delta, ef, topk=up.get("topk"))
+        (d / "delta.safetensors").write_bytes(raw)
+        if new_ef is not None:
+            (d / "ef_out.safetensors").write_bytes(weights.dump(new_ef, half=True))
+    else:
+        (d / "delta.safetensors").write_bytes(weights.dump(delta, half=True))
     k = max(1, n // 10)
     (d / "result.json").write_text(json.dumps({"loss_start": sum(losses[:k]) / k, "loss_end": sum(losses[-k:]) / k,
                                                "steps": n, "seconds": round(time.time() - t0, 1), "device": dev}))

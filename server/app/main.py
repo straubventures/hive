@@ -1,15 +1,16 @@
 """Hive server: public registry, anonymous credit ledger, review queue and
 training coordinator. Request logging is disabled; no IPs are read or stored."""
-import asyncio, io, json, os, re, secrets, time
+import asyncio, hashlib, io, json, os, re, secrets, time
 from pathlib import Path
 from fastapi import FastAPI, Request, HTTPException, Header, BackgroundTasks
 from fastapi.responses import Response, FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from hive_core import recipes, signing
-from hive_core.signing import sha256, fingerprint
-from . import screen, mfa, safety, notify
+from hive_core.signing import sha256, fingerprint, same_fp
+from . import screen, mfa, safety, notify, ledger_chain
 from .store import from_env
 from .coordinator import Coordinator
+from . import coordinator as coord_mod
 from .events import Outbox
 
 ROOT = Path(__file__).resolve().parent
@@ -102,7 +103,7 @@ def _pay_referral(pub, w):
 
 def _entry(pub, amount, reason, ref):
     eid = f"{now():012d}-{secrets.token_hex(4)}"
-    store.put("ledger", eid, {"id": eid, "t": now(), "who": fingerprint(pub), "amount": amount, "reason": reason, "ref": ref})
+    ledger_chain.append(store, {"id": eid, "t": now(), "who": fingerprint(pub), "amount": amount, "reason": reason, "ref": ref})
 
 
 def new_worker(pub):
@@ -111,6 +112,12 @@ def new_worker(pub):
 
 
 coord = Coordinator(store, blobs, ledger)
+# Hidden per-round validation seeds come from this; stable across restarts, never published.
+coord.val_secret = hashlib.sha256(b"hive-validation-secret:" + SERVER_KEY.raw).digest()
+try:  # chain ledger lines written before the hash chain existed (idempotent)
+    ledger_chain.backfill(store)
+except Exception as e:
+    print("ledger chain backfill:", e)
 
 
 # ---------------- auth ----------------
@@ -465,6 +472,29 @@ def job(jid: str):
     return pub_job(j, full=True)
 
 
+@app.get("/api/jobs/{jid}/validation")
+def job_validation(jid: str):
+    """Each round, updates are also checked on a hidden sample of the held-out data, drawn with a
+    secret seed. While a round is open only a commitment to its seed is shown; once it has closed
+    the seed is published, so anyone holding the held-out shard can re-draw the exact sample."""
+    j = store.get("jobs", jid)
+    if not j or j.get("status") in ("review", "checking", "rejected"):
+        raise HTTPException(404)
+    r = int(j.get("round") or 0)
+    open_round = None if j.get("status") == "done" else r
+    closed = []
+    for i in range(r if open_round is not None else r + 1):
+        sd = coord.val_seed(jid, i)
+        closed.append({"round": i, "seed": sd, "commit": coord.val_commit(jid, i, sd)})
+    out = {"job": jid, "batch": coord_mod.SECRET_VAL_BATCH, "closed": closed,
+           "how": "torch.Generator().manual_seed(seed); data.open_shard(kind, held_out_shard, recipe).batch(batch, gen, 'cpu'); "
+                  "commit = sha256('hive-val-seed:{job}:{round}:{seed}')",
+           "held_out_sha256": ((store.get("datasets", j["recipe"]["dataset"]) or {}).get("val_shard") or {}).get("sha256")}
+    if open_round is not None:
+        out["open"] = {"round": open_round, "commit": coord.val_commit(jid, open_round, coord.val_seed(jid, open_round))}
+    return out
+
+
 @app.get("/api/jobs/{jid}/weights")
 def job_weights(jid: str):
     j = store.get("jobs", jid)
@@ -567,12 +597,31 @@ def dataset(did: str):
     return pub_dataset(d)
 
 
+def get_ledger(limit: int = 100, who: str | None = None, cursor: int | None = None, order: str = "desc"):
+    """Ledger lines, newest first (order=asc: oldest first). `who` accepts 64-bit and old 32-bit fingerprints."""
+    match = (lambda e: same_fp(e.get("who"), who.strip().lower())) if who else None
+    return ledger_chain.page(store, limit, cursor, order, match)
+
+
 @app.get("/api/ledger")
-def get_ledger(limit: int = 100, who: str | None = None):
-    es = sorted(store.all("ledger"), key=lambda e: e["id"], reverse=True)
-    if who:
-        es = [e for e in es if e["who"] == who]
-    return es[:min(limit, 500)]
+def api_ledger(limit: int = 100, who: str | None = None, cursor: int | None = None, order: str = "desc"):
+    es, nxt = get_ledger(limit, who, cursor, order)
+    return JSONResponse(es, headers={"X-Next-Cursor": str(nxt)} if nxt is not None else {})
+
+
+_head_sig: dict = {}
+
+
+@app.get("/api/ledger/head")
+def ledger_head():
+    """The newest line of the hash chain, signed with the server key. Check it with tools/verify_ledger.py."""
+    h = ledger_chain.head()
+    key = (h["seq"], h["hash"])
+    if _head_sig.get("key") != key:
+        _head_sig.update(key=key, sig=SERVER_KEY.sign(ledger_chain.head_message(*key)))
+    return {"seq": h["seq"], "hash": h["hash"], "count": h["seq"] + 1, "genesis": ledger_chain.GENESIS,
+            "message": ledger_chain.head_message(*key).decode(), "sig": _head_sig["sig"], "server_key": SERVER_PUB,
+            "scheme": "hybrid ML-DSA-65 + Ed25519", "hash_rule": "sha256 of the line's JSON without 'hash', keys sorted, separators (',', ':')"}
 
 
 @app.get("/api/requests")
@@ -588,8 +637,8 @@ def whoami(pub: str):
     if not w:
         raise HTTPException(404, "nothing stored for this key")
     fp = fingerprint(pub)
-    return {"stored_record": w, "ledger": get_ledger(500, fp),
-            "proposed": [pub_job(j) for j in store.all("jobs") if j.get("proposer") == fp]}
+    return {"stored_record": w, "ledger": get_ledger(500, fp)[0],
+            "proposed": [pub_job(j) for j in store.all("jobs") if same_fp(j.get("proposer"), fp)]}
 
 
 @app.get("/api/server-key")
@@ -607,6 +656,70 @@ def blob(name: str):
     data = blobs.get(name)
     if data is None:
         raise HTTPException(404)
+    return Response(data, media_type="application/octet-stream", headers={"Cache-Control": "public, max-age=31536000, immutable"})
+
+
+# ---------------- content-addressed blobs (take bulk bytes off the coordinator) ----------------
+# Every task names its weights and shard by SHA-256 (inside the signed task). Workers try `src`
+# first: a short-lived GCS V4 signed URL when HIVE_SIGNED_URLS=1 (and HIVE_BUCKET is set), else
+# /blobs/<sha256>, immutable so Firebase Hosting's CDN serves repeats. `url` stays the old
+# endpoint, the fallback, and what installed apps that predate `src` keep using.
+SIGNED_URLS = bool(os.environ.get("HIVE_BUCKET")) and os.environ.get("HIVE_SIGNED_URLS") == "1"
+SIGNED_TTL = 900
+SHA_RE = re.compile(r"^[0-9a-f]{64}$")
+_blob_names: dict[str, str] = {}   # sha256 -> blob name
+_signed: dict[str, tuple] = {}     # blob name -> (url, expires)
+
+
+def _index_blobs():
+    idx = {}
+    for d in store.all("datasets"):
+        for s in d.get("shards", []) + ([d["val_shard"]] if d.get("val_shard") else []):
+            if s.get("blob") and SHA_RE.match(str(s.get("sha256", ""))):
+                idx[s["sha256"]] = s["blob"]
+    for j in store.all("jobs"):
+        if j.get("weights_blob") and SHA_RE.match(str(j.get("weights_sha", ""))):
+            idx[j["weights_sha"]] = j["weights_blob"]
+    _blob_names.clear(); _blob_names.update(idx)
+
+
+def blob_src(sha: str, name: str) -> str:
+    """Where a worker should download this blob first."""
+    _blob_names[sha] = name
+    if SIGNED_URLS and hasattr(blobs, "signed_url"):
+        hit = _signed.get(name)
+        if hit and hit[1] - time.time() > SIGNED_TTL / 3:
+            return hit[0]
+        try:
+            u = blobs.signed_url(name, SIGNED_TTL)
+            _signed[name] = (u, time.time() + SIGNED_TTL)
+            return u
+        except Exception as e:  # missing IAM role etc.: the coordinator path still works
+            print("signed url:", type(e).__name__, str(e)[:200])
+    return f"/blobs/{sha}"
+
+
+def add_blob_src(t: dict) -> dict:
+    for k in ("weights", "shard"):
+        ref = t.get(k) or {}
+        name = str(ref.get("url", "")).removeprefix("/api/blob/")
+        if SHA_RE.match(str(ref.get("sha256", ""))) and BLOB_RE.match(name):
+            ref["src"] = blob_src(ref["sha256"], name)
+    return t
+
+
+@app.get("/blobs/{sha}")
+def blob_by_hash(sha: str):
+    if not SHA_RE.match(sha):
+        raise HTTPException(404)
+    if sha not in _blob_names:
+        _index_blobs()
+    name = _blob_names.get(sha)
+    data = blobs.get(name) if name else None
+    # Cached for a year by browsers and the CDN, so never serve bytes that don't match the name.
+    if data is None or sha256(data) != sha:
+        _blob_names.pop(sha, None)
+        raise HTTPException(404, headers={"Cache-Control": "no-store"})
     return Response(data, media_type="application/octet-stream", headers={"Cache-Control": "public, max-age=31536000, immutable"})
 
 
@@ -641,7 +754,7 @@ async def hello(req: Request):
             w["ref_by"] = m["pub"]
     w["ref_checked"] = True  # an invite only counts if it's there from the very first visit
     store.put("workers", pub, w)
-    return {"fp": w["fp"], "credits": w["credits"], "server_key": SERVER_PUB, "accepted": w.get("accepted", 0),
+    return {"fp": fingerprint(pub), "credits": w["credits"], "server_key": SERVER_PUB, "accepted": w.get("accepted", 0),
             "ref_code": code, "referrals": w.get("referrals", 0), "referral_cap": REFERRAL_CAP,
             "referral_bonus": REFERRAL_BONUS, "invited_progress": round(min(1, w.get("work_credits", 0) / REFERRAL_AFTER), 3) if w.get("ref_by") else None}
 
@@ -661,7 +774,8 @@ async def task(req: Request):
     j = coord.pick_job(ram_mb, exclude=set(o.get("skip_jobs", [])), archs=archs)
     if not j:
         return {"task": None, "retry_in": 60}
-    t = json.dumps(coord.lease(j, pub))
+    t = coord.lease(j, pub)
+    t = json.dumps(await asyncio.to_thread(add_blob_src, t) if SIGNED_URLS else add_blob_src(t))
     return {"task": t, "sig": SERVER_KEY.sign(t.encode())}
 
 
@@ -814,7 +928,7 @@ async def propose_dataset(req: Request):
     if not w.get("accepted"):
         raise HTTPException(403, "suggestions open once your computer has done one accepted piece of work")
     fp = fingerprint(pub)
-    if sum(1 for r in store.all("requests") if r.get("proposer") == fp and r.get("status") == "review") >= 3:
+    if sum(1 for r in store.all("requests") if same_fp(r.get("proposer"), fp) and r.get("status") == "review") >= 3:
         raise HTTPException(429, "you have 3 suggestions waiting for review already")
     scr = screen.screen_text(*rec.values())
     rid = f"req-{secrets.token_hex(4)}"
@@ -1245,6 +1359,7 @@ async def _bg():
             if not reloaded and time.time() - STARTED > 75:
                 # the copy we replaced has stopped writing by now; pick up anything it saved after we started
                 await asyncio.to_thread(store.reload); reloaded = True
+                await asyncio.to_thread(ledger_chain.backfill, store)  # lines the old copy wrote get chained too
             try:
                 record_network()
                 await asyncio.to_thread(coord.tick)
@@ -1368,7 +1483,9 @@ API_NOTES = {
     "/api/jobs/{jid}/weights": "The current weights (safetensors).",
     "/api/datasets": "Approved and proposed datasets with licence, source and shard hashes.",
     "/api/datasets/{did}": "One dataset.",
-    "/api/ledger": "The public, anonymous credit ledger (?who=FINGERPRINT&limit=N).",
+    "/api/ledger": "The public, anonymous credit ledger, hash-chained (?who=FINGERPRINT&limit=N≤500&cursor=SEQ&order=asc|desc; next page cursor in the X-Next-Cursor header).",
+    "/api/ledger/head": "The ledger chain's newest seq and hash, signed with the server key (verify with tools/verify_ledger.py).",
+    "/api/jobs/{jid}/validation": "Hidden validation sample per round: the commitment for the open round and the seeds of closed rounds.",
     "/api/whoami/{pub}": "Everything stored about one member key.",
     "/api/catalog": "Allowed architectures, limits and approved datasets for proposals.",
     "/api/presets": "Ready-made model sizes for proposals and what each costs.",

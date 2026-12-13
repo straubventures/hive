@@ -51,7 +51,7 @@ const HiveID = (() => {
     k.fp = await fingerprint(k.pub);
     return (ident = k);
   }
-  async function fingerprint(id) { const h = await sha256(enc.encode(id)); return `hx-${h.slice(0, 4)}-${h.slice(4, 8)}`; }
+  async function fingerprint(id) { const h = await sha256(enc.encode(id)); return `hx-${h.slice(0, 4)}-${h.slice(4, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}`; }
   function supported() { return !!(window.crypto && crypto.subtle && window.indexedDB && window.HivePQ); }
   async function hybridSign(k, bytes) {
     const ed = b64u(k.ed instanceof Uint8Array ? HivePQ.ed25519.sign(bytes, k.ed) : await crypto.subtle.sign({ name: 'Ed25519' }, k.ed, bytes));

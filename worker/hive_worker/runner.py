@@ -124,26 +124,72 @@ class Worker:
         st = config.state()
         return st["day"] == time.strftime("%Y-%m-%d") and st["bytes_today"] > s["bandwidth_gb"] * 1e9
 
-    def fetch(self, url, want_sha, dest: Path):
-        cache = config.CACHE / "blobs" / want_sha
-        if cache.exists() and sha256(cache.read_bytes()) == want_sha:
-            shutil.copyfile(cache, dest)
-            return
-        raw = self.c.get(url, raw=True, timeout=300)
-        self.count_bytes(len(raw))
-        if sha256(raw) != want_sha:
-            raise RuntimeError("download did not match its published hash; refusing it")
-        cache.parent.mkdir(parents=True, exist_ok=True)
-        cache.write_bytes(raw)
-        dest.write_bytes(raw)
-        self.trim_cache()
+    # -------- downloads: content-addressed, verified, cached by hash --------
+    def cache_dir(self) -> Path:
+        return config.CACHE / "blobs"
 
-    def trim_cache(self):
-        cap = config.settings()["disk_gb"] * 1e9
-        files = sorted((config.CACHE / "blobs").glob("*"), key=lambda p: p.stat().st_atime)
+    def cache_cap(self) -> float:
+        """Bytes the blob cache may use: the smaller of the disk you offered and HIVE_CACHE_GB (2)."""
+        s = config.settings()
+        return min(float(s.get("disk_gb", 2)), float(os.environ.get("HIVE_CACHE_GB", 2))) * 1e9
+
+    def download(self, url) -> bytes:
+        """`url` is either a path on the Hive server or an absolute https URL the signed task
+        gave us (a short-lived storage link). Absolute links get no Hive headers or cookies."""
+        if url.startswith("/"):
+            return self.c.get(url, raw=True, timeout=300)
+        if not url.startswith(("https://", "http://")):
+            raise RuntimeError("unsupported download link")
+        r = requests.get(url, timeout=300)
+        r.raise_for_status()
+        return r.content
+
+    def fetch(self, url, want_sha, dest: Path, src=None):
+        """Get one blob by its SHA-256 (from the signed task): local cache first, then the fast
+        link (`src`), then the Hive server (`url`). Nothing is used unless its hash matches."""
+        cache = self.cache_dir() / want_sha
+        try:
+            if cache.exists():
+                raw = cache.read_bytes()
+                if sha256(raw) == want_sha:
+                    os.utime(cache)  # most recently used
+                    dest.write_bytes(raw)
+                    return "cache"
+                cache.unlink(missing_ok=True)
+        except OSError:
+            pass
+        err = None
+        for where, u in (("fast", src), ("server", url)):
+            if not u:
+                continue
+            try:
+                raw = self.download(u)
+            except Exception as e:  # network trouble, expired link, 404: try the next source
+                err = e; continue
+            self.count_bytes(len(raw))
+            if sha256(raw) != want_sha:
+                err = RuntimeError("download did not match its published hash; refusing it"); continue
+            dest.write_bytes(raw)
+            try:
+                cache.parent.mkdir(parents=True, exist_ok=True)
+                tmp = cache.with_suffix(".part")
+                tmp.write_bytes(raw); os.replace(tmp, cache)
+                self.trim_cache(keep=cache)
+            except OSError:
+                pass
+            return where
+        raise err or RuntimeError("no download link")
+
+    def trim_cache(self, keep=None):
+        """Least recently used first, until the cache fits its cap."""
+        cap = self.cache_cap()
+        files = sorted((p for p in self.cache_dir().glob("*") if p.is_file()), key=lambda p: p.stat().st_mtime)
         total = sum(p.stat().st_size for p in files)
-        while files and total > cap:
-            p = files.pop(0); total -= p.stat().st_size; p.unlink(missing_ok=True)
+        for p in files:
+            if total <= cap:
+                break
+            if p != keep:
+                total -= p.stat().st_size; p.unlink(missing_ok=True)
 
     # -------- one task --------
     def run_task(self, task, s):
@@ -151,9 +197,12 @@ class Worker:
         d.mkdir(parents=True, exist_ok=True)
         try:
             self.set("downloading", task["title"])
-            self.fetch(task["weights"]["url"], task["weights"]["sha256"], d / "weights.safetensors")
-            self.fetch(task["shard"]["url"], task["shard"]["sha256"], d / "shard.bin")
+            self.fetch(task["weights"]["url"], task["weights"]["sha256"], d / "weights.safetensors", task["weights"].get("src"))
+            self.fetch(task["shard"]["url"], task["shard"]["sha256"], d / "shard.bin", task["shard"].get("src"))
             (d / "task.json").write_text(json.dumps({**task, "limits": {k: s[k] for k in ["cores", "ram_gb", "gpu", "vram_gb"]}}))
+            ef_keep = self.ef_path(task)
+            if ef_keep and ef_keep.exists():  # error feedback: the part of earlier uploads that wasn't sent
+                shutil.copyfile(ef_keep, d / "ef.safetensors")
             code = Path(__file__).resolve().parents[1]
             core = Path(sys.modules["hive_core"].__file__).resolve().parents[1]
             cmd = [sys.executable, "-m", "hive_worker.train_job", str(d)]
@@ -198,6 +247,11 @@ class Worker:
                 raise RuntimeError(f"trainer exited with code {self.proc.returncode}: {out}")
             res = json.loads((d / "result.json").read_text())
             delta = (d / "delta.safetensors").read_bytes()
+            if ef_keep and (d / "ef_out.safetensors").exists():
+                ef_keep.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(d / "ef_out.safetensors", ef_keep)
+                for old in sorted(ef_keep.parent.glob("*.safetensors"), key=lambda p: p.stat().st_mtime)[:-3]:
+                    old.unlink(missing_ok=True)  # keep it for the 3 most recent projects only
             self.set("uploading", task["title"])
             self.count_bytes(len(delta))
             r = self.c.post(f"/api/worker/submit/{task['task_id']}", raw=delta,
@@ -215,6 +269,15 @@ class Worker:
             self.paused = False
             self.status["progress"] = None
             shutil.rmtree(d, ignore_errors=True)
+
+    @staticmethod
+    def ef_path(task):
+        """Where this project's error-feedback residual lives between pieces (None if not used)."""
+        up = task.get("upload") or {}
+        jid = str(task.get("job_id", ""))
+        if up.get("codec") != "q8" or not up.get("error_feedback") or not jid.replace("-", "").isalnum():
+            return None
+        return config.HOME / "ef" / f"{jid}.safetensors"
 
     def suspend(self, on):
         if self.proc:

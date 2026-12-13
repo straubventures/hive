@@ -176,6 +176,60 @@ function stSaveF16(tensors) { // {name: {shape, data: Float32Array}}
   return out;
 }
 
+// ---------- compact upload: int8 with per-block scales (same layout as core/hive_core/delta_codec.py) ----------
+// About 1/4 of float32 (1/2 of the float16 sent before). Optional top-k keeps only the largest
+// values plus a 1-bit mask. What isn't sent (rounding, dropped values) is kept here as "error
+// feedback" and added to this project's next upload, so nothing is lost on average.
+const Q8_BLOCK = 256;
+let efStore = { job: null, data: {} };
+function encodeQ8(tensors, ef, topk) { // tensors: {name: {shape, data: Float32Array}}; ef: {name: Float32Array} or null
+  const f32 = [], bytes = [], shapes = {}, newEf = ef ? {} : null;
+  for (const [k, t] of Object.entries(tensors)) {
+    const n = t.data.length, x = new Float32Array(t.data);
+    const e = ef && ef[k] && ef[k].length === n ? ef[k] : null;
+    if (e) for (let i = 0; i < n; i++) x[i] += e[i];
+    shapes[k] = t.shape;
+    let vals = x, mask = null;
+    if (topk && topk > 0 && topk < 1 && n >= 64) {
+      const kk = Math.max(1, Math.round(n * topk)), a = new Float32Array(n);
+      for (let i = 0; i < n; i++) a[i] = Math.abs(x[i]);
+      a.sort(); const thr = a[n - kk];
+      mask = new Uint8Array(Math.ceil(n / 8)); let c = 0;
+      for (let i = 0; i < n; i++) if (Math.abs(x[i]) >= thr) { mask[i >> 3] |= 1 << (i & 7); c++; }
+      vals = new Float32Array(c); c = 0;
+      for (let i = 0; i < n; i++) if (mask[i >> 3] & (1 << (i & 7))) vals[c++] = x[i];
+    }
+    const m = vals.length, nb = Math.max(1, Math.ceil(m / Q8_BLOCK)), q = new Int8Array(m), sc = new Float32Array(nb);
+    for (let b = 0; b < nb; b++) {
+      let amax = 0; const end = Math.min(m, (b + 1) * Q8_BLOCK);
+      for (let i = b * Q8_BLOCK; i < end; i++) amax = Math.max(amax, Math.abs(vals[i]));
+      const s = amax > 0 ? Math.fround(amax / 127) : 1; sc[b] = s;
+      for (let i = b * Q8_BLOCK; i < end; i++) q[i] = Math.max(-127, Math.min(127, Math.round(vals[i] / s)));
+    }
+    if (newEf) { // residual = what we wanted to send minus what the server will decode
+      const r = new Float32Array(x);
+      if (mask) { let c = 0; for (let i = 0; i < n; i++) if (mask[i >> 3] & (1 << (i & 7))) { r[i] -= q[c] * sc[Math.floor(c / Q8_BLOCK)]; c++; } }
+      else for (let i = 0; i < n; i++) r[i] -= q[i] * sc[Math.floor(i / Q8_BLOCK)];
+      newEf[k] = r;
+    }
+    f32.push([k + '#s', sc]); bytes.push([k + '#q', 'I8', q]);
+    if (mask) bytes.push([k + '#m', 'U8', mask]);
+  }
+  // Float32 scales first so they sit on 4-byte boundaries; then the int8 values and masks.
+  const head = { __metadata__: { hive_codec: 'q8', block: String(Q8_BLOCK), shapes: JSON.stringify(shapes) } };
+  let off = 0;
+  for (const [k, a] of f32) { head[k] = { dtype: 'F32', shape: [a.length], data_offsets: [off, off + a.length * 4] }; off += a.length * 4; }
+  for (const [k, dt, a] of bytes) { head[k] = { dtype: dt, shape: [a.length], data_offsets: [off, off + a.length] }; off += a.length; }
+  let hj = JSON.stringify(head); while ((8 + hj.length) % 8) hj += ' ';
+  const hb = new TextEncoder().encode(hj), out = new Uint8Array(8 + hb.length + off);
+  new DataView(out.buffer).setBigUint64(0, BigInt(hb.length), true);
+  out.set(hb, 8);
+  let p = 8 + hb.length;
+  for (const [, a] of f32) { out.set(new Uint8Array(a.buffer, a.byteOffset, a.byteLength), p); p += a.byteLength; }
+  for (const [, , a] of bytes) { out.set(new Uint8Array(a.buffer, a.byteOffset, a.byteLength), p); p += a.byteLength; }
+  return { bytes: out, ef: newEf };
+}
+
 // architectures + stLoad: /js/hive-nets.js
 // ---------- data ----------
 function rng(seed) { return () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
@@ -253,7 +307,16 @@ async function train({ task, weights, shard, micro }) {
   }
   cleanup();
   const kk = Math.max(1, Math.floor(n / 10)), avg = (a) => a.reduce((s, v) => s + v, 0) / a.length;
-  return { delta: stSaveF16(delta), result: { loss_start: avg(losses.slice(0, kk)), loss_end: avg(losses.slice(-kk)), steps: n,
+  let upload;
+  const up = task.upload || {};
+  if (up.codec === 'q8') { // compact int8 (older servers don't ask for it and get float16)
+    const useEf = up.error_feedback && !micro; // phones: no extra copy of the model in memory
+    const ef = useEf ? (efStore.job === task.job_id ? efStore.data : {}) : null;
+    const enc = encodeQ8(delta, ef, up.topk);
+    efStore = useEf ? { job: task.job_id, data: enc.ef } : { job: null, data: {} };
+    upload = enc.bytes;
+  } else upload = stSaveF16(delta);
+  return { delta: upload, result: { loss_start: avg(losses.slice(0, kk)), loss_end: avg(losses.slice(-kk)), steps: n,
     seconds: Math.round((performance.now() - t0) / 100) / 10, device: 'browser-' + backend } };
   function cleanup() { vars.forEach(v => v.dispose()); opt.dispose(); }
 }

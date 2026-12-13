@@ -125,7 +125,7 @@ def request_body(r) -> str:
     scr = r.get("screen") or {}
     flagged = scr.get("blocked") or scr.get("warnings")
     fp = r.get("proposer")
-    accepted = sum(int(w.get("accepted") or 0) for pub, w in M.store.data["workers"].items() if fp and M.fingerprint(pub) == fp)
+    accepted = sum(int(w.get("accepted") or 0) for pub, w in M.store.data["workers"].items() if fp and M.same_fp(M.fingerprint(pub), fp))
     info = rows([
         ("Link (shown as text, not opened)", f'<code>{e(r.get("source_url"))}</code><br><span class="small mute">Hive has screened the words of this link but '
                                              f'has not opened the page. Don\'t open it on this phone unless you trust the site; '

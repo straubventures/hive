@@ -66,6 +66,7 @@
           <tr><td>Network abuse</td><td>The worker only talks to the Hive server over HTTPS. It never opens a port or accepts incoming connections.</td></tr>
           <tr><td>Impostor server</td><td>Every recipe is signed by the server's key, which is pinned in the worker. Unsigned work is refused.</td></tr>
           <tr><td>Bad actors faking work for credits</td><td>Every update is tested on data the model never trained on, and checked for the size real training produces. Updates that make the model worse earn nothing, and repeated bad work pauses that key for 6 hours.</td></tr>
+          <tr><td>Illegal material in training data</td><td>Zero tolerance. Members can only suggest links, never upload. Every text byte and every image is scanned before anything is stored, and your computer only ever gets pieces of datasets that passed and were approved. Suspected child sexual abuse material is refused, never sent to anyone, and reported to NCMEC's CyberTipline.</td></tr>
         </tbody>
       </table>
     </div>

@@ -84,20 +84,68 @@
     } catch (e) { return null; }
   }
 
-  // Download with a running byte count, so the wait is visible. `dl` is shared by parallel downloads.
-  async function blob(url, want, dl) {
-    const r = await fetch(url); if (!r.ok) throw new Error('download failed');
-    const total = Number(r.headers.get('content-length')) || 0;
-    dl.total += total;
-    const parts = [], rd = r.body.getReader();
-    for (;;) {
-      const { done, value } = await rd.read(); if (done) break;
-      parts.push(value); dl.got += value.length; dl.show();
+  // Downloads are content-addressed: the signed task names each file by SHA-256. Order: this
+  // browser's Cache Storage (by hash), then the fast link `src` (a storage link or /blobs/<sha>,
+  // which the CDN caches), then the old endpoint `url`. Nothing is used unless its hash matches.
+  const BLOB_CACHE = 'hive-blobs-v1', BLOB_LRU = 'hive_blob_lru';
+  const BLOB_CAP = (document.documentElement.classList.contains('is-mobile') ? 96 : 256) * 1048576;
+  const lru = () => { try { return JSON.parse(localStorage.getItem(BLOB_LRU)) || {}; } catch (e) { return {}; } };
+  const saveLru = (m) => { try { localStorage.setItem(BLOB_LRU, JSON.stringify(m)); } catch (e) { } };
+  async function cacheGet(want) {
+    try {
+      const c = await caches.open(BLOB_CACHE), hit = await c.match('/blobs/' + want);
+      if (!hit) return null;
+      const buf = await hit.arrayBuffer();
+      if (await HiveID.sha256(buf) !== want) { await c.delete('/blobs/' + want); return null; }
+      const m = lru(); m[want] = { t: Date.now(), n: buf.byteLength }; saveLru(m);
+      return buf;
+    } catch (e) { return null; }
+  }
+  async function cachePut(want, buf) {
+    try {
+      const c = await caches.open(BLOB_CACHE);
+      await c.put('/blobs/' + want, new Response(buf.slice(0), { headers: { 'Content-Type': 'application/octet-stream' } }));
+      const m = lru(); m[want] = { t: Date.now(), n: buf.byteLength };
+      const keys = Object.keys(m).sort((x, y) => m[x].t - m[y].t);
+      let total = keys.reduce((n, k) => n + m[k].n, 0);
+      for (const k of keys) { // least recently used first
+        if (total <= BLOB_CAP) break;
+        if (k === want) continue;
+        await c.delete('/blobs/' + k); total -= m[k].n; delete m[k];
+      }
+      saveLru(m);
+    } catch (e) { } // quota or private mode: just no cache
+  }
+  // One download with a running byte count, so the wait is visible. `dl` is shared by parallel downloads.
+  async function download(url, want, dl) {
+    const cross = /^https:\/\//.test(url);
+    if (!cross && !url.startsWith('/')) throw new Error('unsupported download link');
+    let got = 0, total = 0;
+    try {
+      const r = await fetch(url, cross ? { credentials: 'omit', mode: 'cors', referrerPolicy: 'no-referrer' } : {});
+      if (!r.ok) throw new Error('download failed');
+      total = Number(r.headers.get('content-length')) || 0;
+      dl.total += total;
+      const parts = [], rd = r.body.getReader();
+      for (;;) {
+        const { done, value } = await rd.read(); if (done) break;
+        parts.push(value); got += value.length; dl.got += value.length; dl.show();
+      }
+      const buf = new Uint8Array(got); let o = 0;
+      for (const p of parts) { buf.set(p, o); o += p.length; }
+      if (await HiveID.sha256(buf.buffer) !== want) throw new Error('download did not match its published fingerprint; refusing it');
+      return buf.buffer;
+    } catch (e) { dl.got -= got; dl.total -= total; throw e; }
+  }
+  async function blob(ref, dl) {
+    const want = ref.sha256, hit = await cacheGet(want);
+    if (hit) return hit;
+    let err = null;
+    for (const u of [ref.src, ref.url]) {
+      if (!u) continue;
+      try { const buf = await download(u, want, dl); await cachePut(want, buf); return buf; } catch (e) { err = e; }
     }
-    const buf = new Uint8Array(parts.reduce((n, p) => n + p.length, 0)); let o = 0;
-    for (const p of parts) { buf.set(p, o); o += p.length; }
-    if (await HiveID.sha256(buf.buffer) !== want) throw new Error('download did not match its published fingerprint; refusing it');
-    return buf.buffer;
+    throw err || new Error('download failed');
   }
   const mb = (n) => (n / 1048576).toFixed(n < 10485760 ? 1 : 0) + ' MB';
 
@@ -205,7 +253,7 @@
   // ---------- the training engine (a Web Worker) ----------
   // Loaded in the background as soon as the page is idle, so Start goes straight to work.
   // If it crashes, loses its graphics chip, or stops answering, a fresh one takes over.
-  let engine = null, handler = null, lastHeard = Date.now(), lastTick = Date.now(), restarts = [];
+  let stopNote = null, engine = null, handler = null, lastHeard = Date.now(), lastTick = Date.now(), restarts = [];
   const RESTART = () => Object.assign(new Error('the training engine restarted'), { restart: true });
   const engineLabel = (b) => ({ webgpu: 'your graphics chip (WebGPU)', webgl: 'your graphics chip (WebGL)', cpu: 'your processor only (slowest; image models only)' }[b] || b || 'not available in this browser');
   function bootEngine() {
@@ -252,7 +300,8 @@
       log(`${reason}. It has restarted several times in a few minutes, so it's taking a break.`, 'bad');
       if (h) h({ type: 'restart' });
       stop(); markLive(false);
-      setState('Stopped', 'The training engine kept stopping on this device. Press Start training to try again, maybe with a lower share of time.');
+      stopNote = 'The training engine kept stopping on this device. Press Start training to try again, maybe with a lower share of time.';
+      setState('Stopped', stopNote);
       return;
     }
     if (micro !== 1) micro = micro ? Math.max(1, micro >> 1) : 4; // smaller pieces use less memory
@@ -335,7 +384,7 @@
         setState('Downloading', task.title);
         const dl = { got: 0, total: 0, show() { setState('Downloading', `the model and a slice of its data · ${mb(this.got)}${this.total ? ' of ' + mb(this.total) : ''}`); if (this.total) $('#tab-bar').style.width = (100 * this.got / this.total) + '%'; } };
         const t0 = performance.now();
-        const files = Promise.all([blob(task.weights.url, task.weights.sha256, dl), blob(task.shard.url, task.shard.sha256, dl)]);
+        const files = Promise.all([blob(task.weights, dl), blob(task.shard, dl)]);
         files.catch(() => { });
         // While the files download, the engine prepares the graphics chip for this exact model.
         ready.then((b) => { if (running && engine === eng && b && b !== 'cpu') eng.worker.postMessage({ type: 'warm', recipe: task.recipe, kind: task.data_kind, micro }); });
@@ -376,7 +425,7 @@
     }
     current = null;
     markLive(false);
-    setState('Stopped', 'press Start training to begin'); announce({ state: 'stopped' }); resetEarning(); $('#tab-earn').hidden = true; $('#tab-use').hidden = true;
+    setState('Stopped', stopNote || 'press Start training to begin'); stopNote = null; announce({ state: 'stopped' }); resetEarning(); $('#tab-earn').hidden = true; $('#tab-use').hidden = true;
   }
 
   // Phones: smaller pieces per step. If the tab vanished mid-training last time (the browser
@@ -415,7 +464,7 @@
 
   async function start() {
     if (running) return;
-    running = true;
+    running = true; restarts = [];
     markLive(true);
     if (crashes) log(`This tab closed by itself last time (usually the browser running out of memory), so it now trains in smaller pieces (${micro} at a time).`);
     $('#tab-start').textContent = 'Stop'; $('#tab-start').classList.add('on');
@@ -559,6 +608,7 @@
   async function init() {
     // Load the training engine in the background now, so pressing Start goes straight to work.
     if (!crashLoop) (window.requestIdleCallback || ((f) => setTimeout(f, 300)))(() => { try { bootEngine(); } catch (e) { } }, { timeout: 1500 });
+    else $('#tab-engine').textContent = 'starts when you press Start training';
     try {
       if (!HiveID.supported()) throw new Error('unsupported');
       me = await HiveID.identity();

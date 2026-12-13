@@ -150,6 +150,22 @@ class GCSBlobs:
     def list(self, prefix) -> list:
         return [b.name for b in self.bucket.list_blobs(prefix=prefix.rstrip("/") + "/")]
 
+    def signed_url(self, name, ttl=900) -> str:
+        """Short-lived V4 GET URL for one object, so workers download straight from GCS.
+        On Cloud Run there is no key file: signing goes through IAM signBlob, which needs the
+        service account to hold roles/iam.serviceAccountTokenCreator on itself. Raises on failure."""
+        import datetime, google.auth
+        from google.auth.transport.requests import Request as AuthRequest
+        if getattr(self, "_creds", None) is None:
+            self._creds, _ = google.auth.default(scopes=["https://www.googleapis.com/auth/cloud-platform"])
+        creds = self._creds
+        if not creds.valid:
+            creds.refresh(AuthRequest())
+        email = getattr(creds, "service_account_email", None)
+        kw = {"service_account_email": email, "access_token": creds.token} if email and email != "default" else {}
+        return self.bucket.blob(name).generate_signed_url(
+            version="v4", expiration=datetime.timedelta(seconds=ttl), method="GET", **kw)
+
     def delete(self, name):
         try:
             self.bucket.blob(name).delete()

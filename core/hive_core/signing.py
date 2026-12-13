@@ -81,6 +81,22 @@ def auth_headers(ident: Identity, method: str, path: str, body: bytes = b"") -> 
 
 
 def fingerprint(member_id: str) -> str:
-    """Short, friendly label for an anonymous member, e.g. 'hx-3f9a-c21b'."""
+    """Short, friendly label for an anonymous member (64 bits), e.g. 'hx-3f9a-c21b-07de-91aa'."""
     h = sha256(member_id.encode())
-    return f"hx-{h[:4]}-{h[4:8]}"
+    return f"hx-{h[:4]}-{h[4:8]}-{h[8:12]}-{h[12:16]}"
+
+
+def fingerprint_legacy(member_id: str) -> str:
+    """The old 32-bit label ('hx-3f9a-c21b'), still found in older ledger lines and records."""
+    return fingerprint(member_id)[:12]
+
+
+def same_fp(a, b) -> bool:
+    """True if two labels name the same member. An old 32-bit label matches the 64-bit label it
+    is the start of, so old links and records keep working."""
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    short, long_ = sorted((a, b), key=len)
+    return len(short) == 12 and len(long_) == 22 and long_.startswith(short + "-")

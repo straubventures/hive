@@ -48,16 +48,17 @@
 <section class="page-head">
   <div class="wrap">
     <h1>Ledger</h1>
-    <p>Every credit earned and spent, in public. Members appear only as a short fingerprint of their random key, like <code>hx-3f9a-c21b</code>. There is nothing here to link back to a person.</p>
+    <p>Every credit earned and spent, in public. Members appear only as a short fingerprint of their random key, like <code>hx-3f9a-c21b-07de-91aa</code> (older lines show the shorter <code>hx-3f9a-c21b</code>). There is nothing here to link back to a person.</p>
   </div>
 </section>
 <section class="band">
   <div class="wrap">
     <form id="filter" class="row" style="margin-bottom:20px;max-width:640px">
-      <div class="grow"><label for="who">Filter by fingerprint</label><input id="who" type="text" placeholder="hx-xxxx-xxxx" autocomplete="off" spellcheck="false" pattern="hx-[0-9a-f]{4}-[0-9a-f]{4}"></div>
+      <div class="grow"><label for="who">Filter by fingerprint</label><input id="who" type="text" placeholder="hx-xxxx-xxxx-xxxx-xxxx" autocomplete="off" spellcheck="false" pattern="hx-[0-9a-f]{4}-[0-9a-f]{4}(-[0-9a-f]{4}-[0-9a-f]{4})?"></div>
       <button class="btn btn-primary" type="submit">Show</button>
       <a class="btn" href="/ledger.html" id="clear" hidden>Show everyone</a>
     </form>
+    <div id="chain" class="note" style="margin-bottom:16px"><p class="mute">Loading the chain head…</p></div>
     <div id="summary" aria-live="polite"></div>
     <div id="rows"><p class="loading">Loading ledger…</p></div>
   </div>
@@ -94,6 +95,11 @@
     const map = { work: "Verified training work", donation: "Donated credits", refund: "Refund", "reserved for model proposal": "Reserved for a model proposal" };
     return esc(map[e.reason] || e.reason) + (ref ? ` <span class="mute">·</span> ${ref}` : "");
   };
+  H.api("/api/ledger/head").then((h) => {
+    document.getElementById("chain").innerHTML = `<p>Each line is chained to the one before it by a SHA-256 hash, so no line can be changed, dropped or reordered without it showing.
+      Chain head: line <strong>${H.num(h.seq)}</strong> · <code class="mono" style="word-break:break-all">${esc(h.hash)}</code>, signed by the server.</p>
+      <p class="small mute">Verify it yourself: <code>python tools/verify_ledger.py ${esc(location.origin)}</code> (in a <a href="https://github.com/straubventures/hive">Hive checkout</a>) walks every line and checks the signature. Raw data: <a href="/api/ledger/head">/api/ledger/head</a>, <a href="/api/ledger?order=asc&amp;limit=500">/api/ledger?order=asc</a>.</p>`;
+  }).catch(() => { document.getElementById("chain").hidden = true; });
   try {
     const es = await H.api("/api/ledger?limit=200" + (who ? "&who=" + encodeURIComponent(who) : ""));
     if (who) {
