@@ -182,7 +182,7 @@ def test_install_ps1_honours_share():
 
 # ---------- checks run outside the coordinator lock ----------
 def test_round_closing_during_a_check_is_no_penalty_and_leases_are_not_blocked():
-    """submit() validates without holding coord.lock (so leases don't wait behind it); if the round
+    """submit() validates without holding the project's lock (so leases don't wait behind it); if the round
     is merged meanwhile, the update gets the stale answer, no credits, and its blob is removed."""
     import threading
     from hive_core import weights
@@ -198,9 +198,10 @@ def test_round_closing_during_a_check_is_no_penalty_and_leases_are_not_blocked()
         st.sum = {k: torch.zeros_like(x) for k, x in base.state_dict().items()}; st.count = 1
 
         def other():  # another request: it must get the lock while this check runs
-            seen["unlocked"] = co.lock.acquire(timeout=5)
+            lk = co.job_lock(j["id"])
+            seen["unlocked"] = lk.acquire(timeout=5)
             if seen["unlocked"]:
-                co.merge(main.store.get("jobs", j["id"])); co.lock.release()
+                co.merge(main.store.get("jobs", j["id"])); lk.release()
         t = threading.Thread(target=other); t.start(); t.join()
         return real(*a)
     co._check = slow_check

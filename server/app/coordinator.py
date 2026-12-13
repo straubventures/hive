@@ -49,6 +49,23 @@ def contributor_count(job: dict) -> int:
     return len(job.get("contributors") or {})
 log = logging.getLogger("hive.coordinator")
 
+# ---------- locking ----------
+# There is no global coordinator lock. Each project has its own lock (`Coordinator.job_lock(id)`,
+# re-entrant) guarding its JobState (leases, accepted updates, caches), its job doc and its merge.
+# Lock order, outermost first; take them only in this order:
+#   1. one job lock: never hold two job locks at once (no code path needs two projects at once);
+#   2. `_workers_lock`: member docs changed for this coordinator (credits via `ledger`, clip marks,
+#      the refund in `on_done`);
+#   3. the Store's / Outbox's own internal locks (taken inside their calls, they call nothing back).
+# `_meta_lock` is a leaf: it only guards creating a job lock and the blob pool, and nothing is
+# taken while it is held.
+# Choosing a project (`pick_job`) takes no lock at all: it reads each project's count and a copy of
+# its leases (`list(d.values())` is a single C call under the GIL, so it never sees a dict changing
+# size) and treats the result as a snapshot. `lease()` then re-checks the round cap and status
+# under that project's lock, so a stale snapshot can never hand out a piece past `round_cap`; the
+# caller just picks again. When every round is full, `pick_job` answers before computing shares
+# (no member-doc reads), which is the common case under heavy load.
+
 
 class JobState:
     """Round state. Leases and the running sum of accepted updates are also saved, so a
@@ -65,6 +82,7 @@ class JobState:
         self.updates = []      # this round's accepted updates: {"blob", "pub", "norm"} (raw upload kept as a blob)
         self.sval = None       # (round, secret batch, base loss on it)
         self.last_lease = 0.0  # when this job last handed out a piece (breaks ties in pick_job)
+        self.checking = 0      # claimed pieces being checked right now: still hold their slot in the round
 
 
 class Coordinator:
@@ -73,7 +91,9 @@ class Coordinator:
         self.on_work = None  # called for each accepted update (main.py keeps running totals)
         self.s, self.b, self.ledger = store, blobs, ledger
         self.state: dict[str, JobState] = {}
-        self.lock = threading.RLock()
+        self._job_locks: dict[str, threading.RLock] = {}
+        self._meta_lock = threading.Lock()       # leaf: creating job locks and the blob pool
+        self._workers_lock = threading.RLock()   # member docs (credits, clip marks); after a job lock
         # Secret for the hidden per-round validation sample. main.py derives it from the server key
         # so it survives restarts; the random fallback is only for tools that build a bare Coordinator.
         self.val_secret = secrets.token_bytes(32)
@@ -86,9 +106,22 @@ class Coordinator:
         self._io = None  # small pool for blob reads at merge time and cleanup afterwards
 
     # ---------- helpers ----------
+    def job_lock(self, jid):
+        """This project's lock (see "locking" at the top: never hold two at once)."""
+        lk = self._job_locks.get(jid)
+        if lk is None:
+            with self._meta_lock:
+                lk = self._job_locks.setdefault(jid, threading.RLock())
+        return lk
+
     def st(self, jid):
-        if jid not in self.state:
-            st = self.state[jid] = JobState()
+        st = self.state.get(jid)
+        if st is not None:
+            return st
+        with self.job_lock(jid):
+            if jid in self.state:
+                return self.state[jid]
+            st = JobState()
             job = self.s.get("jobs", jid) or {}
             st.leases = {k: v for k, v in ((l["id"], l) for l in self.s.all("leases") if l.get("job") == jid)}
             p = job.get("partial")
@@ -99,7 +132,8 @@ class Coordinator:
             if p and p.get("round") == job.get("round") and p.get("updates"):
                 st.updates = [u for u in p["updates"] if self.b.get(u["blob"]) is not None]
                 st.count = len(st.updates) + (p.get("legacy", 0) if st.sum is not None else 0)
-        return self.state[jid]
+            self.state[jid] = st  # published only once fully loaded
+            return st
 
     def _drop_lease(self, tid):
         self.s.delete("leases", tid)
@@ -192,6 +226,18 @@ class Coordinator:
         upr = job["recipe"]["train"]["updates_per_round"]
         return upr + max(1, math.ceil(upr * LEASE_OVERSHOOT))
 
+    @staticmethod
+    def live_leases(st, job, now):
+        """Unexpired leases on the job's current round. Safe without the job lock (a copy)."""
+        rnd = job["round"]
+        return sum(1 for l in list(st.leases.values()) if l["round"] == rnd and l["expires"] > now)
+
+    @staticmethod
+    def done_or_checking(st):
+        """Accepted pieces plus claimed ones still being checked (their lease is gone but they
+        may yet be accepted, so they keep their slot under round_cap)."""
+        return st.count + getattr(st, "checking", 0)
+
     # ---------- job lifecycle ----------
     def start_job(self, job):
         """Create round-0 weights for an approved job."""
@@ -219,8 +265,14 @@ class Coordinator:
         round_cap) is skipped; if that's why nothing was found, info["full"] is set."""
         now = time.time()
         running = [j for j in self.s.all("jobs") if j.get("status") == "running"]
-        live = {j["id"]: sum(1 for l in self.st(j["id"]).leases.values() if l["round"] == j["round"] and l["expires"] > now)
-                for j in running}
+        live = {j["id"]: self.live_leases(self.st(j["id"]), j, now) for j in running}
+        counts = {j["id"]: self.done_or_checking(self.st(j["id"])) for j in running}
+        if all(counts[j["id"]] + live[j["id"]] >= self.round_cap(j) for j in running):
+            # Fast path, no locks and no member-doc reads: every round is full. Same answer the
+            # loop below gives: nothing, with info["full"] if any project would otherwise fit.
+            if info is not None and any(self._fits(j, ram_mb, exclude, archs) for j in running):
+                info["full"] = True
+            return None
         total = sum(live.values()) or 1
         ops_live = sum(live[j["id"]] for j in running if j.get("kind") == "ops")
         ops_ok = ops_live / total < recipes.OPS_SHARE_CAP or ops_live == 0
@@ -232,16 +284,14 @@ class Coordinator:
         vlive = sum(live.get(k, 0) for k in vshare) + 1
         best = None
         for j in running:
-            if j["id"] in exclude or (archs and j["recipe"]["arch"] not in archs):
-                continue
-            if recipes.memory_mb(j["recipe"]) > ram_mb:
+            if not self._fits(j, ram_mb, exclude, archs):
                 continue
             jid = j["id"]
-            if self.st(jid).count + live[jid] >= self.round_cap(j):
+            if counts[jid] + live[jid] >= self.round_cap(j):
                 if info is not None:
                     info["full"] = True
                 continue
-            need = j["recipe"]["train"]["updates_per_round"] - self.st(jid).count - live[jid]
+            need = j["recipe"]["train"]["updates_per_round"] - counts[jid] - live[jid]
             if j.get("kind") == "ops":
                 tier, behind = (3 if ops_ok else -1), 0
             elif jid in fshare:
@@ -256,6 +306,12 @@ class Coordinator:
             if best is None or score > best[0]:
                 best = (score, j)
         return best[1] if best else None
+
+    @staticmethod
+    def _fits(j, ram_mb, exclude, archs):
+        if j["id"] in exclude or (archs and j["recipe"]["arch"] not in archs):
+            return False
+        return recipes.memory_mb(j["recipe"]) <= ram_mb
 
     def active_votes(self, job):
         """Votes from keys that earned the right by working and helped recently."""
@@ -276,8 +332,12 @@ class Coordinator:
                                        and recipes.credits_left(j) <= 0})
 
     def lease(self, job, pub):
-        with self.lock:
+        """Hand out one piece of `job`, or None if it can't take one any more (its round filled
+        up or it stopped since `pick_job` looked; the caller picks again)."""
+        with self.job_lock(job["id"]):
             st = self.st(job["id"])
+            if job.get("status") != "running" or self.done_or_checking(st) + self.live_leases(st, job, time.time()) >= self.round_cap(job):
+                return None
             st.last_lease = time.time()
             ds = self.dataset(job)
             shards = ds["shards"]
@@ -302,7 +362,7 @@ class Coordinator:
     def submit(self, tid, pub, raw: bytes, meta: dict):
         """Validate one update. Returns (accepted, reason, credits).
 
-        The coordinator lock is held only to claim the lease and, after validation, to record
+        The project's lock is held only to claim the lease and, after validation, to record
         the result; decoding, the checks and the two held-out evaluations run outside it, so
         leases and other submissions don't queue behind them (tools/loadtest.py). If the round
         closes while an update is being checked, it gets the same "round already closed (no
@@ -313,13 +373,19 @@ class Coordinator:
             return verdict  # (False, reason, 0)
         job, st, rnd = verdict["job"], verdict["st"], verdict["round"]
         dn, v_base, v_new = verdict["checked"]
-        # Each update is kept on its own (as uploaded, so compact) for the robust merge.
-        ub = f"jobs/{job['id']}/upd/r{rnd}-{tid}.safetensors"
-        self.b.put(ub, raw)
-        with self.lock:
-            closed = job["round"] != rnd or job["status"] != "running" or self.state.get(job["id"]) is not st
-            if not closed:
-                return self._accept(job, st, tid, pub, ub, dn, v_base, v_new)
+        released = False
+        try:
+            # Each update is kept on its own (as uploaded, so compact) for the robust merge.
+            ub = f"jobs/{job['id']}/upd/r{rnd}-{tid}.safetensors"
+            self.b.put(ub, raw)
+            with self.job_lock(job["id"]):
+                st.checking -= 1; released = True
+                closed = job["round"] != rnd or job["status"] != "running" or self.state.get(job["id"]) is not st
+                if not closed:
+                    return self._accept(job, st, tid, pub, ub, dn, v_base, v_new)
+        finally:
+            if not released:
+                self._release_check(job, st)
         self._delete_blobs([ub])  # the round closed while this update was being checked
         return False, SKIP_PAUSED if job["status"] == "paused" and job["round"] == rnd else SKIP_ROUND, 0
 
@@ -330,41 +396,64 @@ class Coordinator:
             delta, bad = delta_codec.decode(raw), None  # old float16/float32 uploads and the compact q8 format
         except Exception:
             delta, bad = None, "update is not valid safetensors"
-        with self.lock:
-            job = next((j for j in self.s.all("jobs") if tid in self.st(j["id"]).leases), None)
-            if not job:
-                # No lease record: the round merged (which drops its leases), the lease ran out
-                # and was cleaned up, or the id was never ours. Only the last counts against a key.
-                got = self.issued(tid, pub)
-                if not got:
-                    return False, "unknown or expired task", 0
-                j, rnd = got
-                if bad:
-                    return False, bad, 0
-                if j.get("status") == "paused" and j.get("round") == rnd:
-                    return False, SKIP_PAUSED, 0
-                return False, (SKIP_ROUND if j.get("round") != rnd or j.get("status") != "running" else SKIP_EXPIRED), 0
-            st = self.st(job["id"])
-            if st.leases[tid]["pub"] != pub:
-                return False, "task belongs to another key", 0  # left in place for its real owner
-            lease = st.leases.pop(tid)
-            self._drop_lease(tid)
-            if bad:
-                return False, bad, 0
-            if lease["round"] != job["round"] or job["status"] not in ("running", "paused"):
-                return False, SKIP_ROUND, 0
-            if job["status"] == "paused":
-                return False, SKIP_PAUSED, 0
-            if lease["expires"] < time.time() - 60:
-                return False, SKIP_EXPIRED, 0
-            rnd = job["round"]
-            base = self.base_model(job)
-            norms = list(job.get("norms", []))
-        v = self._check(job, st, rnd, base, delta, norms)
-        return (False, v, 0) if isinstance(v, str) else {"job": job, "st": st, "round": rnd, "checked": v}
+        job = next((j for j in self.s.all("jobs") if tid in self.st(j["id"]).leases), None)  # unlocked look
+        if job:
+            with self.job_lock(job["id"]):
+                got = self._claim(job, tid, pub, bad)
+            if isinstance(got, dict):
+                st, rnd = got["st"], got["round"]
+                try:
+                    v = self._check(job, st, rnd, got["base"], delta, got["norms"])  # unlocked
+                except BaseException:
+                    self._release_check(job, st)
+                    raise
+                if isinstance(v, str):
+                    self._release_check(job, st)
+                    return False, v, 0
+                return {"job": job, "st": st, "round": rnd, "checked": v}  # submit() releases the slot
+            if got is not None:
+                return got
+        # No lease record (or a concurrent submit of the same id claimed it first): the round
+        # merged (which drops its leases), the lease ran out and was cleaned up, or the id was
+        # never ours. Only the last counts against a key.
+        got = self.issued(tid, pub)
+        if not got:
+            return False, "unknown or expired task", 0
+        j, rnd = got
+        if bad:
+            return False, bad, 0
+        if j.get("status") == "paused" and j.get("round") == rnd:
+            return False, SKIP_PAUSED, 0
+        return False, (SKIP_ROUND if j.get("round") != rnd or j.get("status") != "running" else SKIP_EXPIRED), 0
+
+    def _claim(self, job, tid, pub, bad):
+        """Caller holds the job lock. Claims lease `tid`: None if it is no longer there,
+        (False, reason, 0), or {"st", "round", "base", "norms"} for the checks."""
+        st = self.st(job["id"])
+        if tid not in st.leases:
+            return None
+        if st.leases[tid]["pub"] != pub:
+            return False, "task belongs to another key", 0  # left in place for its real owner
+        lease = st.leases.pop(tid)
+        self._drop_lease(tid)
+        if bad:
+            return False, bad, 0
+        if lease["round"] != job["round"] or job["status"] not in ("running", "paused"):
+            return False, SKIP_ROUND, 0
+        if job["status"] == "paused":
+            return False, SKIP_PAUSED, 0
+        if lease["expires"] < time.time() - 60:
+            return False, SKIP_EXPIRED, 0
+        got = {"st": st, "round": job["round"], "base": self.base_model(job), "norms": list(job.get("norms", []))}
+        st.checking += 1  # the piece keeps its slot until it is recorded or refused (submit() releases it)
+        return got
+
+    def _release_check(self, job, st):
+        with self.job_lock(job["id"]):
+            st.checking -= 1
 
     def _accept(self, job, st, tid, pub, ub, dn, v_base, v_new):
-        """Record an accepted update (caller holds the lock)."""
+        """Record an accepted update (caller holds the job lock)."""
         job["norms"] = (job.get("norms", []) + [round(dn, 5)])[-25:]
         st.updates.append({"blob": ub, "pub": pub, "norm": round(dn, 6)})
         st.count += 1
@@ -372,7 +461,9 @@ class Coordinator:
                           **({"blob": job["partial"]["blob"], "legacy": job["partial"].get("legacy", job["partial"]["count"])}
                              if st.sum is not None and (job.get("partial") or {}).get("blob") else {})}
         credits = recipes.task_credits(job["recipe"])
-        if not self.ledger(pub, credits, "work", job["id"], dedup=f"work:{tid}"):
+        with self._workers_lock:
+            paid = self.ledger(pub, credits, "work", job["id"], dedup=f"work:{tid}")
+        if not paid:
             return False, "already credited", 0
         recipes.spend(job, credits)
         job["compute_flops"] = job.get("compute_flops", 0) + recipes.task_flops(job["recipe"])
@@ -386,7 +477,7 @@ class Coordinator:
         return True, f"accepted: the model {how} on test data it never trained on (error {v_base:.3f} → {v_new:.3f}; lower is better)", credits
 
     def count_contribution(self, job, fp):
-        """One more accepted piece from member prefix `fp` (caller holds the lock)."""
+        """One more accepted piece from member prefix `fp` (caller holds the job lock)."""
         if "contributors" in job:  # a job doc from before the move
             self._migrate_job(job)
         sid = contrib_shard(job["id"], fp)
@@ -421,7 +512,7 @@ class Coordinator:
         moved = 0
         for job in list(self.s.all("jobs")):
             if "contributors" in job:
-                with self.lock:
+                with self.job_lock(job["id"]):
                     self._migrate_job(job)
                     self.s.put("jobs", job["id"], job)
                 moved += 1
@@ -467,7 +558,7 @@ class Coordinator:
     def _pool(self):
         """Blob reads/deletes at merge time go out in parallel (one GCS round trip, not one per update)."""
         if self._io is None:
-            with self.lock:
+            with self._meta_lock:
                 if self._io is None:
                     self._io = ThreadPoolExecutor(max_workers=8, thread_name_prefix="hive-blobs")
         return self._io
@@ -481,6 +572,10 @@ class Coordinator:
         list(self._pool().map(rm, names))
 
     def maybe_close(self, job, force=False):
+        with self.job_lock(job["id"]):
+            self._maybe_close(job, force)
+
+    def _maybe_close(self, job, force):
         st = self.st(job["id"])
         need = job["recipe"]["train"]["updates_per_round"]
         timed_out = time.time() - st.started > ROUND_TIMEOUT_S
@@ -503,8 +598,12 @@ class Coordinator:
         except Exception as e:  # never let cleanup break a merge
             log.warning("pruning old rounds of %s failed: %s", job_id, e)
 
-    @torch.no_grad()
     def merge(self, job):
+        with self.job_lock(job["id"]):  # only this project waits; others keep leasing and recording
+            self._merge(job)
+
+    @torch.no_grad()
+    def _merge(self, job):
         st = self.st(job["id"])
         t = job["recipe"]["train"]
         base = self.base_model(job)
@@ -526,7 +625,8 @@ class Coordinator:
             return self.val_loss(m, job)
         sd, new_mom, how = merging.outer_step(sd, avg, mom, {"mode": t.get("outer_mode", "adaptive"), "lr": t["outer_lr"],
                                                              "momentum": t["outer_momentum"]}, score=score)
-        self.note_clipping(ups, info)
+        with self._workers_lock:
+            self.note_clipping(ups, info)
         r = job["round"] + 1
         model = models.build(job["recipe"]["arch"], job["recipe"]["config"])
         model.load_state_dict(sd, strict=False)
@@ -547,7 +647,8 @@ class Coordinator:
             job["status"] = "done"
             job["finished"] = int(time.time())
             if self.on_done:  # unspent credits go back to whoever put them in
-                self.on_done(job)
+                with self._workers_lock:
+                    self.on_done(job)
         job.pop("partial", None)
         self._delete_blobs([u["blob"] for u in st.updates])
         self.s.put("jobs", job["id"], job)
@@ -574,15 +675,15 @@ class Coordinator:
             self.s.put("workers", u["pub"], w)
 
     def tick(self):
-        with self.lock:
-            for j in self.s.all("jobs"):
-                if j.get("status") == "running":
+        for j in self.s.all("jobs"):
+            if j.get("status") == "running":
+                with self.job_lock(j["id"]):  # one project at a time
                     st = self.st(j["id"])
                     now = time.time()
                     for k in [k for k, v in st.leases.items() if v["expires"] <= now - 120]:
                         st.leases.pop(k); self._drop_lease(k)
-                    self.maybe_close(j)
+                    self._maybe_close(j, False)
 
     def online(self):
         now = time.time()
-        return len({l["pub"] for st in self.state.values() for l in st.leases.values() if l["expires"] > now})
+        return len({l["pub"] for st in list(self.state.values()) for l in list(st.leases.values()) if l["expires"] > now})

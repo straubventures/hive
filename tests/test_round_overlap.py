@@ -54,7 +54,7 @@ def _delta(job):
 
 def _close_round(job):
     co = main.coord
-    with co.lock:
+    with co.job_lock(job["id"]):
         st = co.st(job["id"])
         base = co.base_model(job)
         st.sum = {k: torch.zeros_like(v) for k, v in base.state_dict().items()}; st.count = 1

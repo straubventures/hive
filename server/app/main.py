@@ -797,13 +797,20 @@ ROUND_FULL = {"task": None, "retry_in": 20, "reason": "every round has all the p
 
 def _hand_out(pub, ram_mb, exclude, archs):
     """Pick a project and lease a piece of it. Runs in a thread, never on the event loop: the
-    coordinator lock may be held by a submission being recorded or a round being merged."""
-    with coord.lock:
+    project's lock may be held by a submission being recorded or a round being merged.
+    `pick_job` takes no lock (and answers at once when every round is full); `lease` re-checks the
+    round cap under the project's lock and returns None if another request took the last slot,
+    so pick again (bounded; the next pick sees that round as full)."""
+    for _ in range(8):
         info = {}
         j = coord.pick_job(ram_mb, exclude=exclude, archs=archs, info=info)
         if not j:
             return dict(ROUND_FULL) if info.get("full") else None
         t = coord.lease(j, pub)
+        if t is not None:
+            break
+    else:
+        return dict(ROUND_FULL)
     t = json.dumps(add_blob_src(t))
     return {"task": t, "sig": SERVER_KEY.sign(t.encode())}
 

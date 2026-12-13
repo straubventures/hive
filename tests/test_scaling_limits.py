@@ -176,7 +176,7 @@ def test_contributors_migrate_to_shards_idempotently():
     main.coord.migrate_contributors()
     j = main.store.get("jobs", "contrib-mig")
     assert j["contributor_count"] == 25_000 and sum(len(main.store.get("contrib", f"contrib-mig--{i:02x}")) for i in range(64)) == 25_000
-    with main.coord.lock:
+    with main.coord.job_lock(j["id"]):
         main.coord.count_contribution(j, "m0000000")  # had 1
         main.coord.count_contribution(j, "brand-new")
         for _ in range(9):
@@ -188,6 +188,6 @@ def test_contributors_migrate_to_shards_idempotently():
 def test_old_style_job_still_counts_and_migrates_on_first_accept():
     j = {"id": "contrib-lazy", "contributors": {"a": 1, "b": 3}}
     assert C.contributor_count(j) == 2
-    with main.coord.lock:
+    with main.coord.job_lock(j["id"]):
         main.coord.count_contribution(j, "a")
     assert "contributors" not in j and j["contributor_count"] == 2 and j["top_contributors"] == [["b", 3], ["a", 2]]
