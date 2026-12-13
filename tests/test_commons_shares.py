@@ -119,3 +119,29 @@ def test_spend_uses_donations_first():
     j = {"escrow": 5, "funding": 2}
     spend(j, 4)  # 4 credits of work cost 5 at 1.25 each
     assert j["funding"] == 0 and j["escrow"] == 2 and credits_left(j) == 2
+
+
+def test_lone_computer_alternates_between_equal_projects():
+    """One computer doing pieces one after another (never two live leases) must still
+    reach every equal-share project, not only the first one in the list."""
+    import hive_core.recipes as R
+    from app.coordinator import Coordinator
+    recipe = {"arch": "mlp", "config": {}, "train": {"updates_per_round": 2}}
+    jobs = {k: {"id": k, "status": "running", "kind": "commons", "round": 0, "votes": 0, "recipe": recipe} for k in ("a", "b")}
+
+    class S:
+        def all(self, col): return list(jobs.values()) if col == "jobs" else []
+        def get(self, col, k): return jobs.get(k)
+
+    co = Coordinator.__new__(Coordinator); co.s = S()
+    states = {k: types.SimpleNamespace(leases={}, count=0, last_lease=0.0) for k in jobs}
+    co.st = lambda jid: states[jid]
+    mem = R.memory_mb; R.memory_mb = lambda r: 1
+    try:
+        got = []
+        for n in range(6):
+            j = co.pick_job(10_000); got.append(j["id"])
+            states[j["id"]].last_lease = n + 1.0  # leased, then finished before the next ask
+    finally:
+        R.memory_mb = mem
+    assert got.count("a") == 3 and got.count("b") == 3

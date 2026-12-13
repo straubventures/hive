@@ -37,6 +37,7 @@ class JobState:
         self.val_batch = None
         self.updates = []      # this round's accepted updates: {"blob", "pub", "norm"} (raw upload kept as a blob)
         self.sval = None       # (round, secret batch, base loss on it)
+        self.last_lease = 0.0  # when this job last handed out a piece (breaks ties in pick_job)
 
 
 class Coordinator:
@@ -178,7 +179,11 @@ class Coordinator:
                 tier, behind = 2, fshare[jid] * flive - live[jid]
             else:
                 tier, behind = 1, vshare.get(jid, 0) * vlive - live[jid]
-            score = (need > 0, tier, round(behind, 6), -need if need > 0 else 0, -live[jid])
+            # Last: on an exact tie the project that waited longest goes first. Without it a lone
+            # computer (pieces one after another, so no live leases to compare) always got the
+            # first project in the list and equal-share projects never trained.
+            score = (need > 0, tier, round(behind, 6), -need if need > 0 else 0, -live[jid],
+                     -getattr(self.st(jid), "last_lease", 0.0))
             if best is None or score > best[0]:
                 best = (score, j)
         return best[1] if best else None
@@ -204,6 +209,7 @@ class Coordinator:
     def lease(self, job, pub):
         with self.lock:
             st = self.st(job["id"])
+            st.last_lease = time.time()
             ds = self.dataset(job)
             shards = ds["shards"]
             shard = shards[job["cursor"] % len(shards)]
