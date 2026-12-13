@@ -59,23 +59,28 @@ const HiveID = (() => {
   }
   // Signed POST. Network failures are retried with the SAME body (same idempotency
   // key / task id) and a fresh signature, so a retry can never apply twice.
-  async function signedFetch(path, body, extraHeaders = {}) {
+  // patience: seconds to keep retrying server errors / no connection (honours Retry-After). Default ~7s.
+  async function signedFetch(path, body, extraHeaders = {}, patience = 7) {
     const k = await identity();
     const isRaw = body instanceof Uint8Array;
     if (!isRaw) body = { idem: b64u(crypto.getRandomValues(new Uint8Array(16))), ...(body || {}) };
     const bytes = isRaw ? body : enc.encode(JSON.stringify(body));
     const hash = await sha256(bytes);
+    const until = Date.now() + patience * 1000;
     let r;
-    for (let attempt = 0; attempt < 4; attempt++) {
+    for (let attempt = 0; ; attempt++) {
       const ts = Math.floor(Date.now() / 1000);
       const sig = await hybridSign(k, enc.encode(`POST\n${path}\n${ts}\n${hash}`));
+      let wait = Math.min(1000 * 2 ** attempt, 20000);
       try {
         r = await fetch(path, { method: 'POST', body: bytes, headers: {
           'Content-Type': isRaw ? 'application/octet-stream' : 'application/json',
           'X-Hive-Key': k.bundle, 'X-Hive-Ts': String(ts), 'X-Hive-Sig': sig, ...extraHeaders } });
-        if (r.status < 500 || attempt === 3) break;
-      } catch (e) { if (attempt === 3) throw e; }
-      await new Promise(res => setTimeout(res, 1000 * 2 ** attempt));
+        if (r.status < 500) break;
+        const ra = +r.headers.get('Retry-After'); if (ra > 0) wait = Math.min(ra * 1000, 30000);
+      } catch (e) { if (Date.now() + wait > until) throw e; }
+      if (Date.now() + wait > until) break;
+      await new Promise(res => setTimeout(res, wait));
     }
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(j.detail || `HTTP ${r.status}`);

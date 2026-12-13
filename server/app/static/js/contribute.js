@@ -402,7 +402,7 @@
         const out = await trainInWorker(task, w, s);
         setState('Checking', 'the server is checking your work');
         document.title = 'Checking · Hive';
-        const res = await HiveID.signedFetch('/api/worker/submit/' + task.task_id, new Uint8Array(out.delta), { 'X-Hive-Meta': JSON.stringify(out.result) });
+        const res = await HiveID.signedFetch('/api/worker/submit/' + task.task_id, new Uint8Array(out.delta), { 'X-Hive-Meta': JSON.stringify(out.result) }, 180); // keep finished work through a server restart
         $('#tab-balance').textContent = fmt(res.balance);
         if (res.skipped) {  // the round finished (or the project paused) first: no penalty, just take a new piece
           log(res.reason); $('#tab-pending').textContent = ''; $('#tab-pay').textContent = '';
