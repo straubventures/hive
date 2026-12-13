@@ -1,5 +1,7 @@
 # Hive
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-straubventures-hive-f180ed8e/badge.svg)](https://www.tensorblock.co/mcp/servers/github-straubventures-hive-f180ed8e)
+
 A volunteer network that trains small, open research models. People lend their computer's
 spare time (with the app, or just a browser tab), earn credits for accepted work, and spend
 credits to train a model of their own. Everything is public: the registry, the ledger, every
